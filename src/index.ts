@@ -87,8 +87,9 @@ export default {
       return new Response('HTTPS required', { status: 400 });
     }
 
-    // RFC 9728 puts this document under /mcp, where the library serves it. claude.ai has been seen
-    // asking for the root path first: https://github.com/anthropics/claude-ai-mcp/issues/1277
+    // RFC 9728 puts this document under /mcp, where the library serves it. One user reported that
+    // claude.ai only accepted a similar server after it was also served at the root. The cause was not
+    // confirmed, but the copy is harmless: https://github.com/anthropics/claude-ai-mcp/issues/1277
     const target =
       url.pathname === RESOURCE_METADATA_PATH
         ? new Request(new URL(RESOURCE_METADATA_PATH + MCP_PATH, url), request)

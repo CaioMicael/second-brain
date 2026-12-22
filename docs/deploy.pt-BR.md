@@ -9,6 +9,10 @@ O servidor é publicado **antes** de ter os segredos. Isso é seguro: sem eles, 
 
 Você precisa do Node 24 ou mais novo.
 
+**No Windows:** o PowerShell pode bloquear `npm` e `npx` com um erro sobre execução de scripts desabilitada. Use
+`npm.cmd` e `npx.cmd` no lugar, em todos os comandos deste guia (por exemplo, `npx.cmd wrangler login`). Não é
+preciso mudar a política de execução.
+
 1. Crie a conta em <https://dash.cloudflare.com/sign-up> e confirme o e-mail.
 2. Na pasta do projeto:
 

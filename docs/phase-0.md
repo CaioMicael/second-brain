@@ -46,6 +46,28 @@ CPU is in **Workers & Pages > second-brain > Metrics**. The events are in **Obse
 | `oauth_error` | Why a renewal or sign-in failed. If one comes right before a reconnection, the problem is probably here and not in the app. |
 | `mcp_request` | One call: method, tool, client, status, result. `duration_ms` is time waiting on KV, not CPU. |
 
+## CPU of the first cold call
+
+The average hides this one, so measure it on its own, at least three times:
+
+1. Leave the connector unused for an hour or more.
+2. Ask Claude for one search and note the time.
+3. Wait a few minutes. In **Metrics**, choose a time range that contains only that moment and read the highest value
+   in **CPU time**. Check **Errors by outcome** for `Exceeded CPU limit`.
+
+| Date | Idle for | CPU P99 | Did the call work? |
+|---|---|---|---|
+| | | | |
+| | | | |
+| | | | |
+
+If it is over 10 ms:
+
+- **The call still works:** write it down and go on. Cloudflare tolerates occasional calls over the limit, but does
+  not say how many.
+- **It fails (error 1102 or `Exceeded CPU limit`):** first move work from the first call to startup, which has its
+  own 1 s limit, and measure again. If that is not enough, choose between a lighter server and the paid Workers plan.
+
 ## Decision
 
 | Result after a week | Decision |
