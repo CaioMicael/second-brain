@@ -6,6 +6,7 @@ import {
   CLAUDE_CODE,
   CLIENT_REDIRECT,
   call,
+  codeFields,
   connect,
   env,
   events,
@@ -111,6 +112,28 @@ describe('sign-in', () => {
     const { access_token } = await getTokens();
     const init = { method: 'POST', body: '{}', headers: { authorization: `Bearer ${access_token}` } };
     expect((await call(MCP_URL, init, { ALLOWED_GITHUB_USER_ID: '2002' })).status).toBe(403);
+  });
+
+  it.each([undefined, '2002'])('revokes the login on renewal when the allowed ID is %j', async (value) => {
+    const { access_token, refresh_token, clientId } = await getTokens();
+    const fields = { grant_type: 'refresh_token', refresh_token, client_id: clientId };
+    const cut = await requestToken(fields, { ALLOWED_GITHUB_USER_ID: value });
+    expect(cut.status).toBe(400);
+    expect(await cut.json()).toMatchObject({ error: 'invalid_grant' });
+    expect(events('token_refreshed')).toHaveLength(0);
+    expect(events('oauth_error').at(-1)?.reason).toContain('account_not_allowed');
+
+    // Restoring the ID does not bring the old login back.
+    expect((await requestToken(fields)).status).toBe(400);
+    const init = { method: 'POST', body: '{}', headers: { authorization: `Bearer ${access_token}` } };
+    expect((await call(MCP_URL, init)).status).toBe(401);
+  });
+
+  it('does not turn a code into a token once access is cut', async () => {
+    const clientId = publishClient();
+    const fields = codeFields(await signIn(clientId), clientId);
+    expect((await requestToken(fields, { ALLOWED_GITHUB_USER_ID: undefined })).status).toBe(400);
+    expect((await requestToken(fields)).status).toBe(400);
   });
 
   it('does not keep the GitHub token or e-mail anywhere', async () => {

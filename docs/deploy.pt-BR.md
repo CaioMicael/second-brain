@@ -142,8 +142,16 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
 
 ## Cortar o acesso ou apagar tudo
 
-- **Cortar o acesso na hora:** `npx wrangler secret delete ALLOWED_GITHUB_USER_ID`. Os tokens já emitidos param de
-  funcionar.
+- **Cortar o acesso:** `npx wrangler secret delete ALLOWED_GITHUB_USER_ID`.
+  - **Na hora:** toda chamada às tools passa a ser recusada, e ninguém consegue fazer login.
+  - **Só na próxima renovação:** o login antigo é revogado de vez quando o app tenta renovar o token, o que
+    normalmente acontece em até uma hora de uso. Se você recolocar o ID antes disso, o login antigo volta a valer.
+  - **Para não depender disso**, apague as duas chaves de cada login, com `grant:` e `token:` no começo do nome:
+
+    ```sh
+    npx wrangler kv key list --binding OAUTH_KV --remote
+    npx wrangler kv key delete "NOME-DA-CHAVE" --binding OAUTH_KV --remote
+    ```
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
   2. Rode `npx wrangler delete`.

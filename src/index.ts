@@ -1,6 +1,7 @@
 import {
   GrantType,
   insufficientScope,
+  OAuthError,
   OAuthProvider,
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
@@ -37,8 +38,15 @@ function createProvider(origin: string): OAuthProvider<Env> {
     accessTokenTTL: 60 * 60,
     refreshTokenTTL: 30 * DAY,
     refreshTokenIdleTTL: 30 * DAY,
-    clientRegistrationTTL: 30 * DAY,
-    tokenExchangeCallback: ({ grantType, clientId }) => {
+    tokenExchangeCallback: ({ grantType, clientId, props, env }) => {
+      const config = loadConfig(env);
+      if (!config || (props as AuthProps).githubUserId !== config.allowedUserId) {
+        // The library revokes the grant and its tokens when it gets this code.
+        throw new OAuthError('invalid_grant', {
+          description: 'This account is not allowed here',
+          internal: { category: 'sign-in', reason: 'account_not_allowed' },
+        });
+      }
       const refreshed = grantType === GrantType.REFRESH_TOKEN;
       log(refreshed ? 'token_refreshed' : 'token_issued', { client_id: clientId });
     },
@@ -49,7 +57,8 @@ function createProvider(origin: string): OAuthProvider<Env> {
 }
 
 async function serveMcp(request: Request, env: Env, ctx: OAuthResourceContext<AuthProps>): Promise<Response> {
-  // Checked on every call, so changing the allowed ID also cuts off tokens already issued.
+  // Checked on every call, so changing the allowed ID stops tokens already issued. They are only
+  // revoked for good when the client tries to renew them; see tokenExchangeCallback.
   const config = loadConfig(env);
   if (!config || ctx.props.githubUserId !== config.allowedUserId) {
     log('mcp_denied', { reason: config ? 'account_not_allowed' : 'not_configured' });

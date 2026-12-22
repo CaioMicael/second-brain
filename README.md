@@ -53,8 +53,9 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 
 ## Security model
 
-- **One user.** Only the numeric GitHub ID in `ALLOWED_GITHUB_USER_ID` can finish signing in, and it is checked
-  again on every call. If it is missing or malformed, nobody gets in.
+- **One user.** Only the numeric GitHub ID in `ALLOWED_GITHUB_USER_ID` can finish signing in. It is checked again
+  on every call, and a login that no longer matches is revoked when it tries to renew. If the ID is missing or
+  malformed, nobody gets in.
 - **Sign-in.** GitHub OAuth with PKCE and no scopes. The GitHub token is used once and never stored.
 - **Consent.** Each sign-in shows the app's verified domain and where access goes. The name the app gives itself is
   cleaned, cut short and marked as not verified. The page runs no scripts, and the form works once, in the browser
