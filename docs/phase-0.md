@@ -42,6 +42,7 @@ CPU is in **Workers & Pages > second-brain > Metrics**. The events are in **Obse
 | `authorize_completed` | A full sign-in. Every one after the first, per app, is a reconnection. |
 | `token_refreshed` | A silent renewal. Expected about once an hour while in use. |
 | `unauthorized` | A call without a valid token. `no_token` is normal when connecting; `token_rejected` followed by `token_refreshed` is a normal renewal. |
+| `storage_error` | KV failed, most likely because the daily quota is gone. `path` tells whether it hit a sign-in, a renewal or a call. |
 | `oauth_error` | Why a renewal or sign-in failed. If one comes right before a reconnection, the problem is probably here and not in the app. |
 | `mcp_request` | One call: method, tool, client, status, result. `duration_ms` is time waiting on KV, not CPU. |
 

@@ -8,12 +8,14 @@ import { type Config, type Env, loadConfig, SCOPES } from './config';
 import { fetchGitHubUserId, githubAuthorizeUrl } from './github';
 import { log } from './log';
 import { consentPage, errorPage, PAGE_CSP } from './pages';
+import { logStorageError, StorageError } from './storage';
 
 export type AuthorizeEnv = Env & { OAUTH_PROVIDER: OAuthHelpers };
 
 /** The unprotected routes: consent page, sign-in with GitHub, and its callback. */
 export async function handleAuthorization(request: Request, env: AuthorizeEnv): Promise<Response> {
-  const route = `${request.method} ${new URL(request.url).pathname}`;
+  const { pathname } = new URL(request.url);
+  const route = `${request.method} ${pathname}`;
   const handler = { 'GET /authorize': showConsent, 'POST /authorize': decide, 'GET /callback': finish }[
     route
   ];
@@ -37,6 +39,10 @@ export async function handleAuthorization(request: Request, env: AuthorizeEnv): 
     if (error instanceof CimdFetchError) {
       log('authorize_failed', { reason: 'client_metadata_unavailable' });
       return html(errorPage('This app could not be verified.'), 400);
+    }
+    if (error instanceof StorageError) {
+      logStorageError(error, pathname);
+      return html(errorPage('Storage is unavailable right now. Please try again later.'), 503);
     }
     throw error;
   }

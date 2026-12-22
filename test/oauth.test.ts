@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   authorizeUrl,
   Browser,
@@ -157,6 +157,40 @@ describe('sign-in', () => {
     const failed = await requestToken({ ...fields, refresh_token: `${refresh_token}x` });
     expect(await failed.json()).toMatchObject({ error: 'invalid_grant' });
     expect(events('oauth_error')).toMatchObject([{ code: 'invalid_grant' }]);
+  });
+});
+
+describe('when KV fails', () => {
+  const quota = new Error('KV put() limit exceeded for the day.');
+
+  it('answers a renewal with 503 and lets the client retry later', async () => {
+    const { refresh_token, clientId } = await getTokens();
+    const fields = { grant_type: 'refresh_token', refresh_token, client_id: clientId };
+    const put = vi.spyOn(env.OAUTH_KV, 'put').mockRejectedValue(quota);
+    const failed = await requestToken(fields);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(events('storage_error')).toEqual([
+      { event: 'storage_error', operation: 'put', path: '/oauth/token' },
+    ]);
+    put.mockRestore();
+    expect((await requestToken(fields)).status).toBe(200);
+  });
+
+  it('answers sign-in with a 503 page', async () => {
+    vi.spyOn(env.OAUTH_KV, 'put').mockRejectedValue(quota);
+    const response = await new Browser().open(await authorizeUrl(publishClient()));
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain('try again later');
+    expect(events('storage_error')).toMatchObject([{ operation: 'put', path: '/authorize' }]);
+  });
+
+  it('answers MCP calls with 503', async () => {
+    const { access_token } = await getTokens();
+    vi.spyOn(env.OAUTH_KV, 'get').mockRejectedValue(quota);
+    const init = { method: 'POST', body: '{}', headers: { authorization: `Bearer ${access_token}` } };
+    expect((await call(MCP_URL, init)).status).toBe(503);
+    expect(events('storage_error')).toMatchObject([{ operation: 'get', path: '/mcp' }]);
   });
 });
 

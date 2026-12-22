@@ -7,7 +7,8 @@ type Event =
   | 'oauth_error'
   | 'unauthorized'
   | 'mcp_denied'
-  | 'mcp_request';
+  | 'mcp_request'
+  | 'storage_error';
 
 type Fields = Record<string, unknown>;
 

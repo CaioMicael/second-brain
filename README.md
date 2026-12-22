@@ -70,9 +70,14 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 
 ## Known limits
 
-- Anyone can register an OAuth client or open the consent page, because MCP clients need that before signing in.
-  They cannot get past GitHub, but enough traffic could use up the free KV quota (1,000 writes a day), and sign-in
-  would fail until the next day.
+- **Clients without CIMD cannot connect.** Claude and Claude Code support it. Clients that only know dynamic
+  registration do not work here.
+- **Anonymous traffic can use up the free KV quota** of 1,000 writes a day. Each visit to the consent page writes
+  once or twice, before anyone signs in. When the quota is gone, new sign-ins **and token renewals** fail with a 503
+  until 00:00 UTC, so a connected app stops working when its current token expires (one hour at most). There is no
+  rate limit, because Cloudflare's docs do not say whether that feature is included in the free plan.
+- The OAuth library writes its own warning, with the full client ID, when an app's metadata document cannot be
+  fetched. It has no option to turn that off. The ID is a URL chosen by whoever made the request, not the owner's data.
 - KV can take up to a minute to show a change in another region, which could make a refresh fail now and then.
 - Search matches words, not meaning.
 - Pending proposals can only be read with `wrangler kv`.

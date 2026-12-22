@@ -9,6 +9,7 @@ import { type AuthorizeEnv, handleAuthorization } from './authorize';
 import { type AuthProps, type Env, loadConfig, SCOPES } from './config';
 import { log } from './log';
 import { handleMcp } from './mcp';
+import { logStorageError, markFailures, StorageError } from './storage';
 
 const MCP_PATH = '/mcp';
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -94,7 +95,18 @@ export default {
         : request;
 
     // The provider adds its helpers to `env`; a copy keeps them tied to this origin.
-    const response = await providerFor(url.origin).fetch(target, { ...env }, ctx);
+    const providerEnv = { ...env, OAUTH_KV: markFailures(env.OAUTH_KV) };
+    let response: Response;
+    try {
+      response = await providerFor(url.origin).fetch(target, providerEnv, ctx);
+    } catch (error) {
+      if (!(error instanceof StorageError)) throw error;
+      logStorageError(error, url.pathname.startsWith(MCP_PATH) ? MCP_PATH : url.pathname);
+      return Response.json(
+        { error: 'temporarily_unavailable', error_description: 'Storage is unavailable, try again later' },
+        { status: 503, headers: { 'Cache-Control': 'no-store', 'Retry-After': '60' } },
+      );
+    }
 
     if (response.status === 401 && url.pathname === MCP_PATH) {
       log('unauthorized', {

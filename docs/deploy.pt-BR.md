@@ -137,7 +137,9 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
    uma proteção contra robôs que não dá para desligar e que bloqueia antes do log.
 3. **Aparece `authorize_failed`:** o campo `reason` diz o motivo. `account_not_allowed` significa outra conta do
    GitHub ou ID errado.
-4. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
+4. **Aparece `storage_error`:** a cota diária do KV deve ter acabado. Logins e renovações voltam às 21h de Brasília
+   (00:00 UTC).
+5. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
    está no log, e a lista fica em `src/mcp.ts`.
 
 ## Cortar o acesso ou apagar tudo
