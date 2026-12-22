@@ -1,0 +1,6 @@
+# Copy to .dev.vars for `npm run dev`. Use a separate GitHub OAuth App whose callback is
+# http://localhost:8787/callback
+GITHUB_CLIENT_ID=replace-me
+GITHUB_CLIENT_SECRET=replace-me
+# Numeric ID, not the login: https://api.github.com/users/<login>
+ALLOWED_GITHUB_USER_ID=replace-me
