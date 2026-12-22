@@ -1,0 +1,183 @@
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { env as testEnv } from 'cloudflare:workers';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { afterEach, beforeEach, vi } from 'vitest';
+import type { Env } from '../../src/config';
+import worker from '../../src/index';
+import { FakeGitHub } from './fake-github';
+import { OWNER_ID } from './secrets';
+
+export const ORIGIN = 'https://brain.example.com';
+export const MCP_URL = `${ORIGIN}/mcp`;
+export const CLIENT_REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
+/** Same shape as the document Claude publishes; served by the mocked fetch below. */
+export const CIMD_CLIENT_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+
+export const env = testEnv as unknown as Env;
+export const github = new FakeGitHub();
+export let logs: string[] = [];
+
+beforeEach(() => {
+  logs = [];
+  vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input as RequestInfo, init as RequestInit);
+    if (FakeGitHub.handles(new URL(request.url))) return github.fetch(request);
+    if (request.url === CIMD_CLIENT_ID) {
+      return Response.json({
+        client_id: CIMD_CLIENT_ID,
+        client_name: 'Claude',
+        redirect_uris: [CLIENT_REDIRECT],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+      });
+    }
+    throw new Error(`Unexpected outbound request: ${request.url}`);
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+export const events = (name: string) =>
+  logs.map((line) => JSON.parse(line) as Record<string, unknown>).filter(({ event }) => event === name);
+
+export async function call(url: string | Request, init?: RequestInit, overrides: Partial<Env> = {}) {
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(
+    new Request(url, init) as Parameters<typeof worker.fetch>[0],
+    { ...env, ...overrides },
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
+/** Keeps cookies like a browser would, so binding to the browser can be tested. */
+export class Browser {
+  readonly #cookies = new Map<string, string>();
+
+  constructor(private readonly overrides: Partial<Env> = {}) {}
+
+  async open(url: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(init.headers);
+    headers.set('cookie', [...this.#cookies].map(([name, value]) => `${name}=${value}`).join('; '));
+    const response = await call(url, { ...init, headers, redirect: 'manual' }, this.overrides);
+    for (const cookie of response.headers.getSetCookie()) {
+      const [pair = ''] = cookie.split(';');
+      const separator = pair.indexOf('=');
+      const name = pair.slice(0, separator);
+      if (/max-age=0/i.test(cookie)) this.#cookies.delete(name);
+      else this.#cookies.set(name, pair.slice(separator + 1));
+    }
+    return response;
+  }
+
+  submit(fields: Record<string, string>): Promise<Response> {
+    return this.open(`${ORIGIN}/authorize`, { method: 'POST', body: new URLSearchParams(fields) });
+  }
+}
+
+export async function registerClient(metadata: Record<string, unknown> = {}): Promise<string> {
+  const response = await call(`${ORIGIN}/oauth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Test client',
+      redirect_uris: [CLIENT_REDIRECT],
+      token_endpoint_auth_method: 'none',
+      ...metadata,
+    }),
+  });
+  if (response.status !== 201) throw new Error(`Registration failed: ${await response.text()}`);
+  return (await response.json<{ client_id: string }>()).client_id;
+}
+
+const VERIFIER = 'test-verifier-test-verifier-test-verifier-test';
+
+async function challenge(): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(VERIFIER));
+  return btoa(String.fromCharCode(...new Uint8Array(digest)))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+}
+
+export async function authorizeUrl(clientId: string, params: Record<string, string> = {}): Promise<string> {
+  const url = new URL('/authorize', ORIGIN);
+  url.search = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: CLIENT_REDIRECT,
+    code_challenge: await challenge(),
+    code_challenge_method: 'S256',
+    state: 'client-state',
+    scope: 'memory:read',
+    resource: MCP_URL,
+    ...params,
+  }).toString();
+  return url.toString();
+}
+
+export const handleIn = (page: string) => /name="handle" value="([^"]+)"/.exec(page)?.[1] ?? '';
+
+/** Consent and GitHub sign-in, up to the redirect back to the MCP client. */
+export async function signIn(
+  clientId: string,
+  options: { githubId?: number; propose?: boolean; browser?: Browser } = {},
+): Promise<URL> {
+  const { githubId = OWNER_ID, propose = false, browser = new Browser() } = options;
+  const page = await (await browser.open(await authorizeUrl(clientId))).text();
+  const approved = await browser.submit({
+    handle: handleIn(page),
+    decision: 'approve',
+    ...(propose ? { propose: 'yes' } : {}),
+  });
+  const callback = github.authorize(approved.headers.get('location') ?? '', githubId);
+  const done = await browser.open(callback);
+  return new URL(done.headers.get('location') ?? '');
+}
+
+export interface Tokens {
+  access_token: string;
+  refresh_token: string;
+  scope: string;
+  expires_in: number;
+}
+
+export const requestToken = (fields: Record<string, string>) =>
+  call(`${ORIGIN}/oauth/token`, { method: 'POST', body: new URLSearchParams(fields) });
+
+export async function getTokens(
+  options: { propose?: boolean; clientId?: string } = {},
+): Promise<Tokens & { clientId: string }> {
+  const clientId = options.clientId ?? (await registerClient());
+  const redirect = await signIn(clientId, options);
+  const response = await requestToken({
+    grant_type: 'authorization_code',
+    code: redirect.searchParams.get('code') ?? '',
+    client_id: clientId,
+    redirect_uri: CLIENT_REDIRECT,
+    code_verifier: VERIFIER,
+    resource: MCP_URL,
+  });
+  if (!response.ok) throw new Error(`Token request failed: ${await response.text()}`);
+  return { ...(await response.json<Tokens>()), clientId };
+}
+
+export type Era = 'legacy' | 'modern';
+
+/** A real SDK client, wired straight to the Worker. */
+export async function connect(accessToken: string, era: Era = 'modern'): Promise<Client> {
+  const client = new Client(
+    { name: 'vitest', version: '1.2.3' },
+    { versionNegotiation: { mode: era === 'modern' ? { pin: '2026-07-28' } : 'legacy' } },
+  );
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(MCP_URL), {
+      fetch: (url, init) => call(String(url), init as RequestInit),
+      requestInit: { headers: { authorization: `Bearer ${accessToken}` } },
+    }),
+  );
+  return client;
+}
