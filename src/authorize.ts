@@ -57,7 +57,11 @@ async function showConsent(request: Request, oauth: OAuthHelpers): Promise<Respo
 }
 
 async function decide(request: Request, oauth: OAuthHelpers, config: Config): Promise<Response> {
-  const form = await request.formData();
+  const form = await request.formData().catch(() => null);
+  if (!form) {
+    log('authorize_failed', { reason: 'invalid_form' });
+    return html(errorPage('The form could not be read.'), 400);
+  }
   const handle = String(form.get('handle'));
 
   if (form.get('decision') !== 'approve') {

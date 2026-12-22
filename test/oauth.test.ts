@@ -213,10 +213,40 @@ describe('consent page', () => {
     const local = 'http://localhost:3118/callback';
     const clientId = publishClient({ redirect_uris: [CLIENT_REDIRECT, local] });
     const remotePage = await (await new Browser().open(await authorizeUrl(clientId))).text();
-    expect(remotePage).toContain('<strong>claude.ai</strong>');
+    expect(remotePage).toContain('Access goes to <strong>claude.ai</strong>');
+    expect(remotePage).toContain('Continue only if you started this connection');
     expect(remotePage).not.toContain('your own computer');
     const localUrl = await authorizeUrl(clientId, { redirect_uri: local });
     expect(await (await new Browser().open(localUrl)).text()).toContain('your own computer');
+  });
+
+  it('puts the verified domain first and tames a misleading name', async () => {
+    const clientId = publishClient({
+      client_name: `\u202eClaude\u200b\u3164\u0007 (published by claude.ai)${'\u00a0'.repeat(40)}${'x'.repeat(500)}`,
+    });
+    const page = await (await new Browser().open(await authorizeUrl(clientId))).text();
+    expect(page).toContain('<h1>Allow an app from <strong>client.example</strong>');
+    const name = /calls itself “([^”]*)”/.exec(page)?.[1] ?? '';
+    expect(name).toMatch(/^Claude \(published by claude\.ai\) x+…$/);
+    expect(name).toHaveLength(61);
+    expect(page).toContain('Continue only if you started this connection');
+  });
+
+  it('has a fallback for a name made only of invisible characters', async () => {
+    const clientId = publishClient({ client_name: '\u200b\u202e\u3164' });
+    const page = await (await new Browser().open(await authorizeUrl(clientId))).text();
+    expect(page).toContain('did not give a name');
+  });
+
+  it.each([
+    ['application/json', '{}'],
+    ['multipart/form-data', 'no boundary'],
+    [undefined, undefined],
+  ])('answers 400 to a post with content type %s', async (type, body) => {
+    const headers = type ? { 'content-type': type } : undefined;
+    const response = await call(`${ORIGIN}/authorize`, { method: 'POST', body, headers });
+    expect(response.status).toBe(400);
+    expect(events('authorize_failed')).toMatchObject([{ reason: 'invalid_form' }]);
   });
 
   it('refuses a handle that was already used', async () => {
