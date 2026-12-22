@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   authorizeUrl,
   Browser,
-  CIMD_CLIENT_ID,
+  CLAUDE,
+  CLAUDE_CODE,
   CLIENT_REDIRECT,
   call,
   connect,
@@ -14,7 +15,7 @@ import {
   logs,
   MCP_URL,
   ORIGIN,
-  registerClient,
+  publishClient,
   requestToken,
   signIn,
 } from './support/harness';
@@ -45,17 +46,24 @@ describe('discovery', () => {
     }
   });
 
-  it('advertises CIMD, dynamic registration and S256', async () => {
+  it('advertises CIMD and S256', async () => {
     const response = await call(`${ORIGIN}/.well-known/oauth-authorization-server`);
     const metadata = await response.json<Record<string, unknown>>();
     expect(metadata).toMatchObject({
       issuer: ORIGIN,
-      registration_endpoint: `${ORIGIN}/oauth/register`,
       client_id_metadata_document_supported: true,
       code_challenge_methods_supported: ['S256'],
     });
     // Claude only picks CIMD when "none" is listed too.
     expect(metadata.token_endpoint_auth_methods_supported).toContain('none');
+  });
+
+  it('has no dynamic registration, which would let anyone write to storage', async () => {
+    const response = await call(`${ORIGIN}/.well-known/oauth-authorization-server`);
+    expect(await response.json()).not.toHaveProperty('registration_endpoint');
+    const register = { method: 'POST', body: JSON.stringify({ redirect_uris: [CLIENT_REDIRECT] }) };
+    expect((await call(`${ORIGIN}/oauth/register`, register)).status).toBe(404);
+    expect((await env.OAUTH_KV.list({ prefix: 'client:' })).keys).toEqual([]);
   });
 });
 
@@ -70,16 +78,16 @@ describe('sign-in', () => {
     expect(events('token_issued')).toHaveLength(1);
   });
 
-  it('works for a client identified by a metadata document', async () => {
-    const browser = new Browser();
-    const page = await (await browser.open(await authorizeUrl(CIMD_CLIENT_ID))).text();
-    expect(page).toContain('Published by <strong>claude.ai</strong>');
-    const { access_token } = await getTokens({ clientId: CIMD_CLIENT_ID });
+  it.each([
+    ['Claude', CLAUDE, CLIENT_REDIRECT],
+    ['Claude Code', CLAUDE_CODE, 'http://localhost:51234/callback'],
+  ])('works for %s', async (_, clientId, redirectUri) => {
+    const { access_token } = await getTokens({ clientId, redirectUri });
     expect((await (await connect(access_token)).listTools()).tools).toHaveLength(2);
   });
 
   it('refuses any other GitHub account', async () => {
-    const redirect = await signIn(await registerClient(), { githubId: OWNER_ID + 1 });
+    const redirect = await signIn(publishClient(), { githubId: OWNER_ID + 1 });
     expect(redirect.origin + redirect.pathname).toBe(CLIENT_REDIRECT);
     expect(redirect.searchParams.get('error')).toBe('access_denied');
     expect(redirect.searchParams.has('code')).toBe(false);
@@ -90,7 +98,7 @@ describe('sign-in', () => {
     const { access_token } = await getTokens();
     const overrides = { ALLOWED_GITHUB_USER_ID: value };
 
-    const page = await new Browser(overrides).open(await authorizeUrl(await registerClient()));
+    const page = await new Browser(overrides).open(await authorizeUrl(publishClient()));
     expect(page.status).toBe(503);
     expect(page.headers.has('set-cookie')).toBe(false);
 
@@ -131,14 +139,14 @@ describe('sign-in', () => {
 
 describe('consent page', () => {
   it('cannot be framed or run scripts', async () => {
-    const page = await new Browser().open(await authorizeUrl(await registerClient()));
+    const page = await new Browser().open(await authorizeUrl(publishClient()));
     expect(page.headers.get('x-frame-options')).toBe('DENY');
     expect(page.headers.get('content-security-policy')).toContain("default-src 'none'");
     expect(page.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
   });
 
   it('escapes the client name', async () => {
-    const clientId = await registerClient({ client_name: '<img src=x onerror=alert(1)>"\'&' });
+    const clientId = publishClient({ client_name: '<img src=x onerror=alert(1)>"\'&' });
     const page = await (await new Browser().open(await authorizeUrl(clientId))).text();
     expect(page).not.toContain('<img');
     expect(page).toContain('&#60;img src=x onerror=alert(1)&#62;&#34;&#39;&#38;');
@@ -146,7 +154,7 @@ describe('consent page', () => {
 
   it('shows where access goes and warns about local apps', async () => {
     const local = 'http://localhost:3118/callback';
-    const clientId = await registerClient({ redirect_uris: [CLIENT_REDIRECT, local] });
+    const clientId = publishClient({ redirect_uris: [CLIENT_REDIRECT, local] });
     const remotePage = await (await new Browser().open(await authorizeUrl(clientId))).text();
     expect(remotePage).toContain('<strong>claude.ai</strong>');
     expect(remotePage).not.toContain('your own computer');
@@ -156,14 +164,14 @@ describe('consent page', () => {
 
   it('refuses a handle that was already used', async () => {
     const browser = new Browser();
-    const page = await (await browser.open(await authorizeUrl(await registerClient()))).text();
+    const page = await (await browser.open(await authorizeUrl(publishClient()))).text();
     const form = { handle: handleIn(page), decision: 'approve' };
     expect((await browser.submit(form)).status).toBe(302);
     expect((await browser.submit(form)).status).toBe(400);
   });
 
   it('refuses a handle opened in another browser', async () => {
-    const page = await (await new Browser().open(await authorizeUrl(await registerClient()))).text();
+    const page = await (await new Browser().open(await authorizeUrl(publishClient()))).text();
     const response = await new Browser().submit({ handle: handleIn(page), decision: 'approve' });
     expect(response.status).toBe(400);
     expect(response.headers.has('location')).toBe(false);
@@ -171,7 +179,7 @@ describe('consent page', () => {
 
   it('refuses a GitHub callback in another browser, or a second time', async () => {
     const browser = new Browser();
-    const page = await (await browser.open(await authorizeUrl(await registerClient()))).text();
+    const page = await (await browser.open(await authorizeUrl(publishClient()))).text();
     const approved = await browser.submit({ handle: handleIn(page), decision: 'approve' });
     const callback = github.authorize(approved.headers.get('location') ?? '', OWNER_ID);
     expect((await new Browser().open(callback)).status).toBe(400);
@@ -180,7 +188,7 @@ describe('consent page', () => {
   });
 
   it('never redirects to an unregistered redirect_uri', async () => {
-    const url = await authorizeUrl(await registerClient(), { redirect_uri: 'https://evil.example/cb' });
+    const url = await authorizeUrl(publishClient(), { redirect_uri: 'https://evil.example/cb' });
     const response = await new Browser().open(url);
     expect(response.status).toBe(400);
     expect(response.headers.has('location')).toBe(false);
@@ -188,7 +196,7 @@ describe('consent page', () => {
 
   it('returns access_denied when the user says no', async () => {
     const browser = new Browser();
-    const page = await (await browser.open(await authorizeUrl(await registerClient()))).text();
+    const page = await (await browser.open(await authorizeUrl(publishClient()))).text();
     const response = await browser.submit({ handle: handleIn(page), decision: 'deny' });
     const location = new URL(response.headers.get('location') ?? '');
     expect(location.searchParams.get('error')).toBe('access_denied');

@@ -91,10 +91,11 @@ Desktop para conectores personalizados.
 
 1. Abra <https://claude.ai/customize/connectors> e escolha **Add > Add custom connector**.
 2. Cole a URL **com `/mcp` no fim**: `https://second-brain.SEU-SUBDOMINIO.workers.dev/mcp`. Clique em **Continue**.
-3. Mantenha as opções marcadas como **Detected** (login por OAuth, com a identidade publicada do Claude, CIMD).
-   Clique em **Add** e depois em **Connect**.
-4. Na página "Allow Claude to use this second brain?", confira se o acesso vai para **claude.ai**. Marque **Propose
-   new memories** se quiser liberar a proposta já no primeiro login. Clique em **Allow** e entre no GitHub.
+3. Mantenha as opções marcadas como **Detected** (login por OAuth, com a identidade publicada do Claude, CIMD). O
+   registro automático (DCR) não funciona aqui, de propósito. Clique em **Add** e depois em **Connect**.
+4. Na página de permissão, confira se o domínio do título e o destino ("Access goes to") são **claude.ai**. O nome
+   que o app dá a si mesmo não é verificado. Marque **Propose new memories** se quiser liberar a proposta já no
+   primeiro login. Clique em **Allow** e entre no GitHub.
 5. Abra a página do conector. Em **Tool permissions** devem aparecer `Search memory` e `Propose a memory`.
 
 No plano Free do Claude cabe um conector personalizado.

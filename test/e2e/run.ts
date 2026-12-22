@@ -1,5 +1,5 @@
-// End-to-end check: `wrangler dev` plus the official MCP client doing discovery, registration,
-// PKCE, consent and tool calls over real HTTP, once per protocol generation.
+// End-to-end check: `wrangler dev` plus the official MCP client doing discovery, sign-in with a client
+// metadata document (CIMD), PKCE, consent and tool calls over real HTTP, once per protocol generation.
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -86,6 +86,8 @@ class MemoryProvider implements OAuthClientProvider {
   #discovery?: OAuthDiscoveryState;
   #verifier = '';
 
+  // Served by the fake in worker.ts. Without it the client would try dynamic registration and fail.
+  readonly clientMetadataUrl = 'https://client.example/e2e.json';
   readonly redirectUrl = REDIRECT;
   readonly clientMetadata = {
     client_name: 'e2e',

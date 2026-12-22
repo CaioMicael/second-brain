@@ -10,8 +10,36 @@ import { OWNER_ID } from './secrets';
 export const ORIGIN = 'https://brain.example.com';
 export const MCP_URL = `${ORIGIN}/mcp`;
 export const CLIENT_REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
-/** Same shape as the document Claude publishes; served by the mocked fetch below. */
-export const CIMD_CLIENT_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+
+/** Client ID Metadata Documents served by the mocked fetch below, by URL. */
+const clientDocuments = new Map<string, Record<string, unknown>>();
+
+/** Publishes a client's metadata document and returns its URL, which is also its client ID. */
+export function publishClient(
+  metadata: Record<string, unknown> = {},
+  clientId = `https://client.example/${crypto.randomUUID()}.json`,
+): string {
+  clientDocuments.set(clientId, {
+    client_id: clientId,
+    client_name: 'Test client',
+    redirect_uris: [CLIENT_REDIRECT],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+    ...metadata,
+  });
+  return clientId;
+}
+
+// The same fields as the documents Claude and Claude Code publish at these URLs.
+export const CLAUDE = publishClient(
+  { client_name: 'Claude' },
+  'https://claude.ai/oauth/mcp-oauth-client-metadata',
+);
+export const CLAUDE_CODE = publishClient(
+  { client_name: 'Claude Code', redirect_uris: ['http://localhost/callback', 'http://127.0.0.1/callback'] },
+  'https://claude.ai/oauth/claude-code-client-metadata',
+);
 
 export const env = testEnv as unknown as Env;
 export const github = new FakeGitHub();
@@ -23,16 +51,8 @@ beforeEach(() => {
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input as RequestInfo, init as RequestInit);
     if (FakeGitHub.handles(new URL(request.url))) return github.fetch(request);
-    if (request.url === CIMD_CLIENT_ID) {
-      return Response.json({
-        client_id: CIMD_CLIENT_ID,
-        client_name: 'Claude',
-        redirect_uris: [CLIENT_REDIRECT],
-        grant_types: ['authorization_code', 'refresh_token'],
-        response_types: ['code'],
-        token_endpoint_auth_method: 'none',
-      });
-    }
+    const document = clientDocuments.get(request.url);
+    if (document) return Response.json(document);
     throw new Error(`Unexpected outbound request: ${request.url}`);
   });
 });
@@ -78,21 +98,6 @@ export class Browser {
   }
 }
 
-export async function registerClient(metadata: Record<string, unknown> = {}): Promise<string> {
-  const response = await call(`${ORIGIN}/oauth/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      client_name: 'Test client',
-      redirect_uris: [CLIENT_REDIRECT],
-      token_endpoint_auth_method: 'none',
-      ...metadata,
-    }),
-  });
-  if (response.status !== 201) throw new Error(`Registration failed: ${await response.text()}`);
-  return (await response.json<{ client_id: string }>()).client_id;
-}
-
 const VERIFIER = 'test-verifier-test-verifier-test-verifier-test';
 
 async function challenge(): Promise<string> {
@@ -124,10 +129,16 @@ export const handleIn = (page: string) => /name="handle" value="([^"]+)"/.exec(p
 /** Consent and GitHub sign-in, up to the redirect back to the MCP client. */
 export async function signIn(
   clientId: string,
-  options: { githubId?: number; propose?: boolean; browser?: Browser } = {},
+  options: { githubId?: number; propose?: boolean; browser?: Browser; redirectUri?: string } = {},
 ): Promise<URL> {
-  const { githubId = OWNER_ID, propose = false, browser = new Browser() } = options;
-  const page = await (await browser.open(await authorizeUrl(clientId))).text();
+  const {
+    githubId = OWNER_ID,
+    propose = false,
+    browser = new Browser(),
+    redirectUri = CLIENT_REDIRECT,
+  } = options;
+  const url = await authorizeUrl(clientId, { redirect_uri: redirectUri });
+  const page = await (await browser.open(url)).text();
   const approved = await browser.submit({
     handle: handleIn(page),
     decision: 'approve',
@@ -145,22 +156,24 @@ export interface Tokens {
   expires_in: number;
 }
 
-export const requestToken = (fields: Record<string, string>) =>
-  call(`${ORIGIN}/oauth/token`, { method: 'POST', body: new URLSearchParams(fields) });
+export const requestToken = (fields: Record<string, string>, overrides: Partial<Env> = {}) =>
+  call(`${ORIGIN}/oauth/token`, { method: 'POST', body: new URLSearchParams(fields) }, overrides);
+
+export const codeFields = (redirect: URL, clientId: string, redirectUri = CLIENT_REDIRECT) => ({
+  grant_type: 'authorization_code',
+  code: redirect.searchParams.get('code') ?? '',
+  client_id: clientId,
+  redirect_uri: redirectUri,
+  code_verifier: VERIFIER,
+  resource: MCP_URL,
+});
 
 export async function getTokens(
-  options: { propose?: boolean; clientId?: string } = {},
+  options: { propose?: boolean; clientId?: string; redirectUri?: string } = {},
 ): Promise<Tokens & { clientId: string }> {
-  const clientId = options.clientId ?? (await registerClient());
+  const clientId = options.clientId ?? publishClient();
   const redirect = await signIn(clientId, options);
-  const response = await requestToken({
-    grant_type: 'authorization_code',
-    code: redirect.searchParams.get('code') ?? '',
-    client_id: clientId,
-    redirect_uri: CLIENT_REDIRECT,
-    code_verifier: VERIFIER,
-    resource: MCP_URL,
-  });
+  const response = await requestToken(codeFields(redirect, clientId, options.redirectUri));
   if (!response.ok) throw new Error(`Token request failed: ${await response.text()}`);
   return { ...(await response.json<Tokens>()), clientId };
 }

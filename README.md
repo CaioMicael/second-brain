@@ -21,7 +21,7 @@ flowchart LR
   W -. "who is this?" .-> G[GitHub]
   W -- search_memory --> M[Fictional notes in the bundle]
   W -- propose_memory --> P[(KV: pending proposals)]
-  W --- O[(KV: clients, grants, token hashes)]
+  W --- O[(KV: grants, token hashes)]
 ```
 
 | Tool | Scope | What it does |
@@ -56,8 +56,13 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 - **One user.** Only the numeric GitHub ID in `ALLOWED_GITHUB_USER_ID` can finish signing in, and it is checked
   again on every call. If it is missing or malformed, nobody gets in.
 - **Sign-in.** GitHub OAuth with PKCE and no scopes. The GitHub token is used once and never stored.
-- **Consent.** Each sign-in shows which app is asking and where access goes. Text from the client is escaped, the
-  page runs no scripts, and the form works once, in the browser that opened it.
+- **Consent.** Each sign-in shows the app's verified domain and where access goes. The name the app gives itself is
+  cleaned, cut short and marked as not verified. The page runs no scripts, and the form works once, in the browser
+  that opened it.
+- **No open registration.** Apps identify themselves with a
+  [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration)
+  (CIMD), so an anonymous caller cannot register clients. The library only keeps a copy of a valid document, up to
+  5 KB, for 24 hours.
 - **Tokens.** Bound to this server's URL. Access lasts one hour; a login ends after 30 days without use.
 - **Logs.** Event, tool, status, timing and client name. Never queries, memory text, tokens or e-mail. Cloudflare's
   own per-request logs are off.

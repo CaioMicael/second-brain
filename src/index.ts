@@ -22,7 +22,8 @@ function createProvider(origin: string): OAuthProvider<Env> {
     defaultHandler: { fetch: (request, env) => handleAuthorization(request, env as AuthorizeEnv) },
     authorizeEndpoint: '/authorize',
     tokenEndpoint: '/oauth/token',
-    clientRegistrationEndpoint: '/oauth/register',
+    // No dynamic registration: it would let anyone write up to 1 MB per request to storage. Claude
+    // identifies itself with a metadata document (CIMD), which needs no registration.
     clientIdMetadataDocumentEnabled: true,
     resourceMetadata: {
       resource: `${origin}${MCP_PATH}`,
