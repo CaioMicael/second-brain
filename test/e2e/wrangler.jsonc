@@ -1,0 +1,14 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "second-brain-e2e",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }, { "binding": "PROPOSALS" }],
+  // Fake values for the fake GitHub in worker.ts.
+  "vars": {
+    "GITHUB_CLIENT_ID": "test-client-id",
+    "GITHUB_CLIENT_SECRET": "test-client-secret",
+    "ALLOWED_GITHUB_USER_ID": "1001"
+  }
+}
