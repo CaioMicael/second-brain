@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "second-brain",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  // Required by Client ID Metadata Documents: blocks fetches to private addresses.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // No IDs: `wrangler deploy` creates both namespaces and finds them again by binding name.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }, { "binding": "PROPOSALS" }],
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    // Only the events in src/log.ts are stored, not request URLs and headers.
+    "logs": { "enabled": true, "invocation_logs": false }
+  }
+}

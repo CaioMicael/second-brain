@@ -1,0 +1,97 @@
+import {
+  GrantType,
+  insufficientScope,
+  OAuthProvider,
+  type OAuthResourceContext,
+} from '@cloudflare/workers-oauth-provider';
+import { type AuthorizeEnv, handleAuthorization } from './authorize';
+import { type AuthProps, type Env, loadConfig, SCOPES } from './config';
+import { log } from './log';
+import { handleMcp } from './mcp';
+
+const MCP_PATH = '/mcp';
+const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+const DAY = 24 * 60 * 60;
+
+function createProvider(origin: string): OAuthProvider<Env> {
+  return new OAuthProvider<Env>({
+    apiRoute: MCP_PATH,
+    apiHandler: {
+      fetch: (request, env, ctx) => serveMcp(request, env, ctx as OAuthResourceContext<AuthProps>),
+    },
+    defaultHandler: { fetch: (request, env) => handleAuthorization(request, env as AuthorizeEnv) },
+    authorizeEndpoint: '/authorize',
+    tokenEndpoint: '/oauth/token',
+    clientRegistrationEndpoint: '/oauth/register',
+    clientIdMetadataDocumentEnabled: true,
+    resourceMetadata: {
+      resource: `${origin}${MCP_PATH}`,
+      authorization_servers: [origin],
+      resource_name: 'Second Brain (phase 0)',
+    },
+    requiredScopes: [SCOPES.read],
+    scopesSupported: Object.values(SCOPES),
+    // One hour limits a leaked token without spending the free KV writes on refreshes; the login
+    // itself lasts while it is used at least once every 30 days.
+    accessTokenTTL: 60 * 60,
+    refreshTokenTTL: 30 * DAY,
+    refreshTokenIdleTTL: 30 * DAY,
+    clientRegistrationTTL: 30 * DAY,
+    tokenExchangeCallback: ({ grantType, clientId }) => {
+      const refreshed = grantType === GrantType.REFRESH_TOKEN;
+      log(refreshed ? 'token_refreshed' : 'token_issued', { client_id: clientId });
+    },
+    onError: ({ status, code, internal }) => {
+      log('oauth_error', { status, code, reason: `${internal.category}/${internal.reason}` });
+    },
+  });
+}
+
+async function serveMcp(request: Request, env: Env, ctx: OAuthResourceContext<AuthProps>): Promise<Response> {
+  // Checked on every call, so changing the allowed ID also cuts off tokens already issued.
+  const config = loadConfig(env);
+  if (!config || ctx.props.githubUserId !== config.allowedUserId) {
+    log('mcp_denied', { reason: config ? 'account_not_allowed' : 'not_configured' });
+    return new Response('Forbidden', { status: 403 });
+  }
+  if (!ctx.auth.scope.includes(SCOPES.read)) return insufficientScope(ctx.auth, [SCOPES.read]);
+  return handleMcp(request, env, ctx.auth);
+}
+
+// The public URL comes from the request, so the repository does not need to know the account's
+// workers.dev name. Cloudflare only routes this Worker's own hostnames here.
+const providers = new Map<string, OAuthProvider<Env>>();
+
+function providerFor(origin: string): OAuthProvider<Env> {
+  const provider = providers.get(origin) ?? createProvider(origin);
+  providers.set(origin, provider);
+  return provider;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === '/health') return Response.json({ status: 'ok' });
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
+      return new Response('HTTPS required', { status: 400 });
+    }
+
+    // RFC 9728 puts this document under /mcp, where the library serves it. claude.ai has been seen
+    // asking for the root path first: https://github.com/anthropics/claude-ai-mcp/issues/1277
+    const target =
+      url.pathname === RESOURCE_METADATA_PATH
+        ? new Request(new URL(RESOURCE_METADATA_PATH + MCP_PATH, url), request)
+        : request;
+
+    // The provider adds its helpers to `env`; a copy keeps them tied to this origin.
+    const response = await providerFor(url.origin).fetch(target, { ...env }, ctx);
+
+    if (response.status === 401 && url.pathname === MCP_PATH) {
+      log('unauthorized', {
+        reason: request.headers.has('authorization') ? 'token_rejected' : 'no_token',
+        user_agent: request.headers.get('user-agent') ?? undefined,
+      });
+    }
+    return response;
+  },
+} satisfies ExportedHandler<Env>;
