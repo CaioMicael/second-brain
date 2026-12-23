@@ -6,9 +6,10 @@ suggest new entries, from any device.
 **Status: phase 0, fictional data only.** There is no database, no embeddings and no review page yet. This
 phase exists to answer three questions before building more:
 
-1. Do the tools of a personal connector show up and work in the Claude mobile app?
-2. How often does it ask to reconnect?
-3. Does MCP plus OAuth fit in the Cloudflare Workers free plan (10 ms of CPU per request)?
+1. Do the tools of a personal connector show up and work in the Claude mobile app? **Yes** (2026-12-22).
+2. How often does it ask to reconnect? Still being measured.
+3. Does MCP plus OAuth fit in the Cloudflare Workers free plan (10 ms of CPU per request)? The first version used
+   about 20 ms and no call failed. The current one does the heavy part at startup and is still to be measured.
 
 [docs/phase-0.md](docs/phase-0.md) has the measurements and the stop criteria.
 
