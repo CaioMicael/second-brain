@@ -8,7 +8,7 @@ import {
 import { type AuthorizeEnv, handleAuthorization } from './authorize';
 import { type AuthProps, type Env, loadConfig, SCOPES } from './config';
 import { log } from './log';
-import { handleMcp } from './mcp';
+import { handleMcp, warmUpMcp } from './mcp';
 import { logStorageError, markFailures, StorageError } from './storage';
 
 const MCP_PATH = '/mcp';
@@ -78,6 +78,19 @@ function providerFor(origin: string): OAuthProvider<Env> {
   providers.set(origin, provider);
   return provider;
 }
+
+// Compile the usual path now instead of during the first request; see warmUpMcp(). For the OAuth library,
+// a public document is enough: it needs no token and writes no log.
+const warmUps: Promise<unknown>[] = [
+  warmUpMcp(),
+  createProvider('https://startup.invalid').fetch(
+    new Request(`https://startup.invalid${RESOURCE_METADATA_PATH}${MCP_PATH}`),
+    {} as Env,
+    { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext,
+  ),
+];
+// They cannot finish at startup (see warmUpMcp), and nothing depends on them.
+for (const warmUp of warmUps) warmUp.catch(() => {});
 
 export default {
   async fetch(request, env, ctx) {

@@ -1,5 +1,6 @@
 import type { OAuthResourceAuth } from '@cloudflare/workers-oauth-provider';
 import {
+  CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
   createMcpHandler,
   localhostAllowedHostnames,
@@ -121,6 +122,9 @@ function buildServer(env: Env): McpServer {
   return server;
 }
 
+const createHandler = (env: Env) =>
+  createMcpHandler(() => buildServer(env), { maxRequestBodySize: MAX_BODY_BYTES });
+
 /** Serves one authenticated MCP request. The SDK answers 2026-07-28 and the older `initialize` clients. */
 export async function handleMcp(request: Request, env: Env, auth: OAuthResourceAuth): Promise<Response> {
   const started = Date.now();
@@ -137,8 +141,7 @@ export async function handleMcp(request: Request, env: Env, auth: OAuthResourceA
   }
 
   const call = await describeCall(request);
-  const handler = createMcpHandler(() => buildServer(env), { maxRequestBodySize: MAX_BODY_BYTES });
-  const response = await handler.fetch(request, {
+  const response = await createHandler(env).fetch(request, {
     authInfo: {
       token: auth.token,
       clientId: auth.clientId ?? 'unknown',
@@ -156,6 +159,51 @@ export async function handleMcp(request: Request, env: Env, auth: OAuthResourceA
     duration_ms: Date.now() - started,
   });
   return response;
+}
+
+/**
+ * Runs the common calls once while the Worker starts, so that V8 compiles the SDK then and not during a
+ * request. Most requests here seem to reach a fresh Worker, and startup has its own limit of 1 s, while a
+ * request has 10 ms on the free plan. docs/phase-0.md has the numbers.
+ *
+ * At startup the returned promise never settles, because Workers do not allow creating a response there:
+ * each call stops at that last step. The calls are fixed, come from nobody and get no bindings, so they
+ * cannot reach stored data.
+ */
+export function warmUpMcp(): Promise<Response[]> {
+  const run = (method: string, params: Record<string, unknown>, headers: Record<string, string> = {}) =>
+    createHandler({} as Env).fetch(
+      new Request('https://startup.invalid/mcp', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          ...headers,
+        },
+      }),
+      {
+        parsedBody: { jsonrpc: '2.0', id: 0, method, params },
+        authInfo: { token: '', clientId: 'startup', scopes: [SCOPES.read] },
+      },
+    );
+  const clientInfo = { name: 'startup', version: '0' };
+  const _meta = {
+    [PROTOCOL_VERSION_META_KEY]: '2026-07-28',
+    [CLIENT_INFO_META_KEY]: clientInfo,
+    [CLIENT_CAPABILITIES_META_KEY]: {},
+  };
+  const modern = { 'mcp-protocol-version': '2026-07-28' };
+  const search = { name: 'search_memory', arguments: { queries: ['forno'] } };
+  return Promise.all([
+    run('tools/list', { _meta }, { ...modern, 'mcp-method': 'tools/list' }),
+    run(
+      'tools/call',
+      { ...search, _meta },
+      { ...modern, 'mcp-method': 'tools/call', 'mcp-name': search.name },
+    ),
+    run('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo }),
+    run('tools/call', search),
+  ]);
 }
 
 /** The parts of a JSON-RPC message the log uses. Unchecked input: log() drops anything but text. */

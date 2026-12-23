@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { describe, expect, it } from 'vitest';
+import { warmUpMcp } from '../src/mcp';
 import {
   call,
   connect,
@@ -79,6 +80,14 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
     expect((await client.callTool(propose('Longa', 'x'.repeat(2001)))).isError).toBe(true);
     expect((await env.PROPOSALS.list()).keys).toHaveLength(before);
   });
+});
+
+// Startup hides the result of these calls, so a mistake would only show up as slower requests.
+it('warms up with calls that the server accepts, without logging them', async () => {
+  const responses = await warmUpMcp();
+  expect(responses.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+  for (const response of responses) expect(await response.text()).not.toMatch(/"error"|"isError":true/);
+  expect(logs).toEqual([]);
 });
 
 describe('MCP endpoint', () => {
