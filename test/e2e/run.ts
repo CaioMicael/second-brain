@@ -20,7 +20,8 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
 
-import { connect, ownerTarget, roleFile } from '../../db/connect.ts';
+import { connectOwner, ownerTarget, roleFile } from '../../db/connect.ts';
+import { removeTestRows } from '../../db/seed.ts';
 import { openTestDatabase } from '../support/database.ts';
 import { databaseUrl } from '../support/database-url.ts';
 import { fakeNeon } from '../support/fake-neon.ts';
@@ -171,17 +172,13 @@ async function localBackend(): Promise<Backend> {
 }
 
 async function neonBackend(): Promise<Backend> {
-  process.loadEnvFile(join(ROOT, '.env.local'));
-  const { branch, url } = ownerTarget();
-  assert.notEqual(branch, 'production', 'this test writes to the database: use a development branch');
-  const owner = await connect(url);
+  // Refuses production.
+  const owner = await connectOwner();
   return {
-    args: ['--env', 'neon', '--env-file', roleFile('brain_mcp', branch)],
+    args: ['--env', 'neon', '--env-file', roleFile('brain_mcp', ownerTarget().branch)],
     asOwner: async (sql) => (await owner.query(sql)).rows,
     close: async () => {
-      await owner.query(`DELETE FROM brain.fact WHERE title = '${PROPOSAL.title}'`);
-      await owner.query(`DELETE FROM brain.source WHERE title = 'conversa (client.example)'`);
-      await owner.query(`DELETE FROM brain.usage WHERE client = 'client.example'`);
+      await removeTestRows(owner);
       await owner.close();
     },
   };

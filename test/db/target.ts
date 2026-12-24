@@ -1,7 +1,7 @@
 // The same tests run on PGlite (`npm test`) or on the Neon development branch (`npm run test:neon`).
-import { connect, type Database, ownerTarget, roleUrl } from '../../db/connect.ts';
+import { connect, connectOwner, type Database, roleUrl } from '../../db/connect.ts';
 import { migrate } from '../../db/migrate.ts';
-import { seed } from '../../db/seed.ts';
+import { removeTestRows, seed } from '../../db/seed.ts';
 import { openTestDatabase, type Role, type Statement } from '../support/database.ts';
 
 export type Rows = Record<string, unknown>[];
@@ -26,12 +26,9 @@ export async function openTarget(): Promise<Target> {
     };
   }
 
-  process.loadEnvFile('.env.local');
-  const { branch, url } = ownerTarget();
-  if (branch === 'production')
-    throw new Error('These tests write to the database. Use a development branch.');
   const connections = {
-    owner: await connect(url),
+    // Refuses production.
+    owner: await connectOwner(),
     // Real logins, with the passwords that the Worker and the review page would use.
     brain_mcp: await connect(roleUrl('brain_mcp')),
     brain_review: await connect(roleUrl('brain_review')),
@@ -42,6 +39,7 @@ export async function openTarget(): Promise<Target> {
     as: (role, ...statements) => inTransaction(connections[role], statements, 'COMMIT'),
     dryRun: (role, ...statements) => inTransaction(connections[role], statements, 'ROLLBACK'),
     close: async () => {
+      await removeTestRows(connections.owner);
       await Promise.all(Object.values(connections).map((connection) => connection.close()));
     },
   };

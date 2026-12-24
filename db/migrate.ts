@@ -53,8 +53,6 @@ export async function migrate(database: Database): Promise<string[]> {
 }
 
 if (import.meta.main) {
-  await withOwner(async (database, branch) => {
-    const applied = await migrate(database);
-    console.log(`${branch}: ${applied.length > 0 ? `applied ${applied.join(', ')}` : 'already up to date'}`);
-  });
+  const applied = await withOwner(migrate);
+  console.log(applied.length > 0 ? `Applied ${applied.join(', ')}` : 'Already up to date');
 }

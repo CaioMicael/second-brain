@@ -5,7 +5,7 @@ import { withOwner } from './connect.ts';
 
 const BATCH = 20;
 
-await withOwner(async (database, branch) => {
+await withOwner(async (database) => {
   const { rows } = await database.query<{ id: string; text: string }>(
     // Restricted texts stay in the database: they are not sent to the model.
     `SELECT passage.id, passage.title || E'\\n' || passage.body AS text
@@ -30,5 +30,5 @@ await withOwner(async (database, branch) => {
       }
     });
   }
-  console.log(`${branch}: ${rows.length} passages embedded`);
+  console.log(`${rows.length} passages embedded`);
 });
