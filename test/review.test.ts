@@ -1,19 +1,31 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tryEmbed } from '../src/ai';
 import { openDatabase } from '../src/database';
 import { EMBEDDING_MODEL } from '../src/embeddings';
+import { compare } from '../src/review/diff';
 import worker from '../src/review/index';
-import { clean, hasHidden, reveal, toKey } from '../src/review/text';
+import { clean, cleanLine, freeKey, fromKey, hasForeign, hasHidden, reveal, toKey } from '../src/review/text';
 import { searchMemory } from '../src/search';
 import { DATABASE_HOST, databaseUrl } from './support/database-url';
 import { asOwner, events, logs } from './support/harness';
-import { type Owner, propose, removeProposals, reviewEnv, signedIn, stored } from './support/review';
+import {
+  hideOthers,
+  type Owner,
+  type Page,
+  propose,
+  removeProposals,
+  reviewEnv,
+  signedIn,
+  stored,
+} from './support/review';
 
 const BROKEN_AI = { run: () => Promise.reject(new Error('3036: out of quota')) } as unknown as Ai;
 
+beforeEach(() => hideOthers(true));
 afterEach(async () => {
   vi.useRealTimers();
   await removeProposals();
+  await hideOthers(false);
 });
 
 /** The titles that Claude's search returns, by meaning and by words, or by words alone. */
@@ -29,13 +41,33 @@ async function search(question: string, byWordsOnly = false): Promise<string[]> 
   return results.map(({ title }) => title);
 }
 
-/** Proposes, opens the review and approves without a change. */
+/** Proposes, opens the page and approves without a change. */
 async function approved(owner: Owner, proposal: Parameters<typeof propose>[0]): Promise<string> {
   const id = await propose(proposal);
-  const page = await owner.press(await owner.see(`/proposals/${id}`), 'Aprovar');
-  expect(page.text).toContain('Aprovada.');
+  const page = await owner.press(await owner.see(`/?p=${id}`), 'Aprovar');
+  expect(page.text).toContain('Aprovada');
   return id;
 }
+
+/** Several proposals, one second apart. */
+async function proposeAll(...titles: string[]): Promise<string[]> {
+  const ids: string[] = [];
+  for (const title of titles) ids.push(await propose({ title, key: toKey(title) }));
+  await asOwner(
+    `UPDATE brain.fact SET created_at = now() + make_interval(secs => array_position($1::uuid[], id) - 100)
+     WHERE id = ANY ($1::uuid[])`,
+    [ids],
+  );
+  return ids;
+}
+const expire = (id: string, days: number) =>
+  asOwner('UPDATE brain.fact SET expires_at = now() + make_interval(days => $2) WHERE id = $1', [id, days]);
+
+/** The title of the proposal on the screen, and the titles in the list. */
+const current = ({ html }: Page) => /<h2 class="title"[^>]*>(.*?)<\/h2>/s.exec(html)?.[1];
+const queued = ({ html }: Page) => [...html.matchAll(/<b>([^<]*)<\/b><small>/g)].map(([, title]) => title);
+const buttons = ({ forms }: Page) =>
+  forms.find(({ action }) => action.startsWith('/proposals/'))?.buttons.map(({ value }) => value);
 
 /** Runs something while the database answers in another way. Null means the usual answer. */
 async function withDatabase<T>(answer: () => Promise<Response> | null, work: () => Promise<T>): Promise<T> {
@@ -51,81 +83,145 @@ async function withDatabase<T>(answer: () => Promise<Response> | null, work: () 
   }
 }
 
-describe('the list', () => {
-  it('shows what the owner needs to judge each proposal', async () => {
+describe('one proposal at a time', () => {
+  it('shows what the owner needs to judge it', async () => {
     const owner = await signedIn();
-    await propose({ key: 'canoagem', quote: 'as aulas começam em maio' });
-    await propose({
+    const quoted = await propose({ key: 'aula_de_canoagem', quote: 'as aulas começam em maio' });
+    const guessed = await propose({
       title: 'Prefere remo curto',
-      text: 'Usa um remo curto nas descidas.',
+      text: 'Usa um remo curto.',
       kind: 'preference',
     });
-    const { text } = await owner.see('/');
-    const [pending] = await asOwner(
-      `SELECT count(*)::int AS count FROM brain.fact WHERE status = 'proposed' AND expires_at > now()`,
-    );
-    expect(text).toContain(`${pending?.count} propostas esperam a sua decisão`);
-    expect(text).toContain('A turma de canoagem começa em maio.');
-    expect(text).toContain('Decisão');
-    expect(text).toContain('Preferência');
-    expect(text).toContain('Dito por você, segundo quem propôs');
-    expect(text).toContain('Inferido por quem propôs');
-    expect(text).toContain('as aulas começam em maio');
-    expect(text).toMatch(/conversa \(review\.example\), \d\d\/\d\d\/\d{4}/);
-    expect(text).toMatch(/Decidir até\d\d\/\d\d\/\d{4} \(30 dias\)/);
+    const page = await owner.see(`/?p=${quoted}`);
+    expect(page.text).toContain('Decisão Aula de canoagem A turma de canoagem começa em maio.');
+    expect(page.text).toContain('Segundo o Claude, você disse: as aulas começam em maio Conversa de hoje');
+    expect(page.text).toMatch(/Assunto\s?Aula de canoagem/);
+    expect(page.text).toMatch(/Origem\s?conversa \(review\.example\), hoje/);
+    expect(page.text).toMatch(/Proposta em\s?\d\d\/\d\d\/\d{4}\s?Decidir até\s?\d\d\/\d\d\/\d{4}/);
+    expect(page.text).toMatch(/1 de 2/);
+    expect(buttons(page)).toEqual(['reject', 'approve']);
+
+    const other = await owner.see(`/?p=${guessed}`);
+    expect(other.text).toContain('Preferência Prefere remo curto Usa um remo curto. O Claude deduziu isto.');
+    expect(other.text).not.toContain('você disse');
+  });
+
+  it('goes on to the next after each decision, and says what was done', async () => {
+    const owner = await signedIn();
+    const [first, second, third] = await proposeAll('Um', 'Dois', 'Três', 'Quatro');
+    let page = await owner.see('/');
+    expect([current(page), page.text.includes('1 de 4')]).toEqual(['Um', true]);
+    page = await owner.press(page, 'Aprovar');
+    expect([current(page), page.text.includes('2 de 4')]).toEqual(['Dois', true]);
+    expect(page.text).toContain('Aprovada “Um” Desfazer');
+    page = await owner.press(page, 'Rejeitar');
+    expect(page.text).toContain('Rejeitada “Dois” Desfazer');
+    // Skipping stores nothing.
+    page = await owner.follow(page, 'Decidir depois');
+    expect([current(page), page.text.includes('4 de 4')]).toEqual(['Quatro', true]);
+    page = await owner.press(page, 'Aprovar');
+    expect(page.text).toContain('Você viu todas. 1 ficou para depois.');
+    page = await owner.follow(page, 'Rever a que ficou');
+    expect(current(page)).toBe('Três');
+    page = await owner.press(page, 'Aprovar');
+    expect(page.text).toContain('Tudo decidido.');
+    expect(await Promise.all([first, second, third].map((id) => stored(String(id))))).toMatchObject([
+      { status: 'approved' },
+      { status: 'rejected' },
+      { status: 'approved' },
+    ]);
+  });
+
+  it('goes on from the one that was chosen in the list, and then to the ones before', async () => {
+    const owner = await signedIn();
+    const [, , third] = await proposeAll('Um', 'Dois', 'Três', 'Quatro');
+    let page = await owner.press(await owner.see(`/?p=${third}`), 'Aprovar');
+    expect(current(page)).toBe('Quatro');
+    page = await owner.press(page, 'Aprovar');
+    expect(current(page)).toBe('Um');
+  });
+
+  it('starts with two easy ones, then the ones that need care or expire soon, then the rest', async () => {
+    const owner = await signedIn();
+    await approved(owner, { title: 'Em uso', key: 'repetido' });
+    await removeDecisions();
+    const ids = await proposeAll('A', 'B', 'C', 'D', 'Vence logo', 'Vence antes', 'Vence em oito');
+    await expire(String(ids[4]), 7);
+    await expire(String(ids[5]), 3);
+    await expire(String(ids[6]), 8);
+    await propose({ title: 'Repetida', key: 'repetido' });
+    await propose({ title: 'Cirílico', text: 'exem\u0440lo' });
+    await propose({ title: 'Escondido', text: 'a\u200bb' });
+    const hard = ['Cirílico', 'Escondido', 'Repetida', 'Vence antes', 'Vence logo'];
+    const rest = ['C', 'D', 'Vence em oito'];
+
+    const fresh = await signedIn();
+    let page = await fresh.see('/');
+    expect(queued(page)).toEqual(['A', 'B', ...hard, ...rest]);
+    expect(queued(await fresh.see('/'))).toEqual(queued(page));
+    expect(page.text).toContain('Repetida Decisão · Já existe um parecido');
+    expect(page.text).toContain('Cirílico Decisão · Letras de outro alfabeto');
+    expect(page.text).toContain('Escondido Decisão · Partes escondidas');
+    expect(page.text).toContain('Vence antes Decisão · Vence em 3 dias');
+    // A decision only takes its own proposal out.
+    page = await fresh.press(page, 'Aprovar');
+    expect(queued(page)).toEqual(['B', ...hard, ...rest]);
+    page = await fresh.press(page, 'Aprovar');
+    expect(queued(page)).toEqual([...hard, ...rest]);
+    page = await fresh.press(page, 'Rejeitar');
+    expect(queued(page)).toEqual([...hard.slice(1), ...rest]);
+  });
+
+  it('pauses after each ten decisions, unless there is nothing left', async () => {
+    const owner = await signedIn();
+    await proposeAll(...Array.from({ length: 12 }, (_, index) => `Proposta ${index + 10}`));
+    let page = await owner.see('/');
+    for (let count = 1; count <= 9; count++)
+      page = await owner.press(page, count <= 3 ? 'Rejeitar' : 'Aprovar');
+    expect(page.text).not.toContain('Pausa');
+    page = await owner.press(page, 'Aprovar');
+    expect(page.text).toContain('Pausa. Você decidiu 10. Faltam 2. 7 aprovadas 3 rejeitadas');
+    expect(page.text).toContain('Aprovada “Proposta 19” Desfazer');
+    const stopped = await owner.follow(page, 'Parar por hoje');
+    expect(stopped.text).toContain('Por hoje é só. 2 propostas continuam aqui para depois.');
+    page = await owner.follow(page, 'Continuar');
+    expect(current(page)).toBe('Proposta 20');
+    page = await owner.press(await owner.press(page, 'Aprovar'), 'Aprovar');
+    expect(page.text).toContain('Tudo decidido.');
   });
 
   it('says so when there is nothing to decide', async () => {
-    // The fictional data has one proposal.
-    const pending =
-      await asOwner(`UPDATE brain.fact SET expires_at = now() - interval '1 day' WHERE status = 'proposed'
-                                   RETURNING id`);
-    const { text, forms } = await (await signedIn()).see('/');
-    await asOwner(`UPDATE brain.fact SET expires_at = now() + interval '30 days' WHERE id = ANY ($1)`, [
-      pending.map(({ id }) => id),
-    ]);
-    expect(text).toContain('Nenhuma proposta para decidir');
-    expect(forms.map(({ action }) => action)).toEqual(['/logout']);
+    const page = await (await signedIn()).see('/');
+    expect(page.text).toContain('Tudo decidido. Quando você pedir ao Claude para guardar algo');
+    expect(page.forms.map(({ action }) => action)).toEqual(['/logout']);
+    expect(page.text).not.toContain('Rejeitar todas');
   });
 
-  it('rejects several at once, and only the marked ones', async () => {
+  it('shows the first one when the one in the address is gone, and ignores what it did not write', async () => {
     const owner = await signedIn();
-    const [first, second, third] = [await propose(), await propose(), await propose()];
-    const page = await owner.see('/');
-    const form = page.forms.find(({ action }) => action === '/reject');
-    const version = (id: string) => new RegExp(`${id}:\\d+`).exec(page.html)?.[0] ?? '';
-    // Nothing is marked at first.
-    expect(form?.fields.map(([name]) => name)).toEqual(['token']);
-    const response = await owner.post('/reject', [
-      ...(form?.fields ?? []),
-      ['seen', version(first)],
-      ['seen', version(third)],
-    ]);
-    expect(response.headers.get('location')).toBe('/?done=rejected');
-    expect(await Promise.all([first, second, third].map(stored))).toMatchObject([
-      { status: 'rejected' },
-      { status: 'proposed' },
-      { status: 'rejected' },
-    ]);
+    const [first] = await proposeAll('Um', 'Dois');
+    for (const query of [`p=${reviewId(9)}`, 'p=x', `p=${first}&later=%3Cscript%3E,x&back=-1&missed=1e9`]) {
+      const page = await owner.see(`/?${query}`);
+      expect(current(page)).toBe('Um');
+      expect(page.html).not.toContain('script');
+    }
   });
 
-  it('marks all of them with a link, and says when one was decided elsewhere', async () => {
+  it('has room for the fifty oldest, and says that there are more', async () => {
     const owner = await signedIn();
-    const [first, second] = [await propose({ key: 'canoagem' }), await propose()];
-    const page = await owner.see('/?select=all');
-    const others = page.forms
-      .find(({ action }) => action === '/reject')
-      ?.fields.filter(
-        ([name, value]) => name === 'token' || value.startsWith(first) || value.startsWith(second),
-      );
-    expect(others).toHaveLength(3);
-    await owner.press(await owner.see(`/proposals/${first}`), 'Aprovar');
-    const response = await owner.post('/reject', others ?? []);
-    expect(response.headers.get('location')).toBe('/?done=rejected_some');
-    expect(await stored(first)).toMatchObject({ status: 'approved' });
-    expect(await stored(second)).toMatchObject({ status: 'rejected' });
+    await proposeAll(...Array.from({ length: 52 }, (_, index) => `Proposta ${index + 10}`));
+    const page = await owner.see('/all');
+    expect(queued(page)).toHaveLength(50);
+    expect(page.text).toContain('Aqui estão as 50 mais antigas, de 52.');
+    const confirmation = await owner.see('/reject?all=1');
+    expect(confirmation.text).toContain(
+      'Rejeitar estas 50 propostas? Dá para desfazer. As outras 2 continuam',
+    );
   });
 });
+
+const reviewId = (digit: number) => `${String(digit).repeat(8)}-0000-4000-8000-000000000000`;
+const removeDecisions = () => asOwner('DELETE FROM brain.decision');
 
 describe('approving', () => {
   it('makes the fact available to Claude, by words and by meaning', async () => {
@@ -133,8 +229,9 @@ describe('approving', () => {
     const text = 'Helena faz natação às terças.';
     const id = await propose({ title: 'Natação', text, key: 'natacao_semanal', quote: 'nado às terças' });
     expect(await search('esporte na piscina')).not.toContain('Natação');
-    const page = await owner.press(await owner.see(`/proposals/${id}`), 'Aprovar');
-    expect(page.text).toContain('Aprovada.');
+    const page = await owner.press(await owner.see(`/?p=${id}`), 'Aprovar');
+    expect(page.text).toContain('Aprovada “Natação”');
+    expect((await owner.follow(page, '“Natação”')).text).toContain(`Decisão Natação ${text}`);
     expect(await stored(id)).toEqual({
       status: 'approved',
       key: 'natacao_semanal',
@@ -151,166 +248,419 @@ describe('approving', () => {
   it('stores what the owner typed instead of the proposal', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
+    const form = await owner.follow(await owner.see(`/?p=${id}`), 'Editar');
+    expect(form.text).not.toContain('Aprovar mesmo');
     const typed = {
       title: 'Canoagem em junho',
-      body: 'A turma começa em junho.',
+      body: 'Começa em junho.',
       kind: 'reference',
       key: 'Aula de Canôa',
     };
-    const preview = await owner.press(await owner.see(`/proposals/${id}`), 'Conferir sem aprovar', typed);
-    expect(preview.text).toContain('Proposta, com as suas mudanças Canoagem em junho');
-    expect(await stored(id)).toMatchObject({ status: 'proposed', title: 'Aula de canoagem' });
-    await owner.press(preview, 'Aprovar');
-    expect(await stored(id)).toEqual({
+    await owner.press(form, 'Aprovar com a minha edição', typed);
+    expect(await stored(id)).toEqual({ status: 'approved', ...typed, key: 'aula_de_canoa' });
+  });
+
+  it('asks for the kind and makes up the subject when the proposal has none', async () => {
+    const owner = await signedIn();
+    const id = await propose({ title: 'Decisão: remar & nadar', kind: undefined });
+    const page = await owner.see(`/?p=${id}`);
+    expect(page.text).toContain('O que é isto? Perfil');
+    expect(page.text).toMatch(/Assunto\s?Decisao remar nadar/);
+    const again = await owner.press(page, 'Aprovar');
+    expect(again.status).toBe(409);
+    expect(again.text).toContain('Escolha o que é isto antes de aprovar.');
+    expect(await stored(id)).toMatchObject({ status: 'proposed' });
+    await owner.press(again, 'Aprovar', { kind: 'preference' });
+    expect(await stored(id)).toMatchObject({
       status: 'approved',
-      title: 'Canoagem em junho',
-      body: 'A turma começa em junho.',
-      kind: 'reference',
-      key: 'aula_de_canoa',
+      kind: 'preference',
+      key: 'decisao_remar_nadar',
     });
   });
 
   it.each([
-    ['a key', { key: '' }, 'Escreva uma chave'],
-    ['a kind', { kind: 'other' }, 'Escolha o tipo'],
-    ['a title', { title: ' \u200b ' }, 'Escreva um título'],
+    ['a kind', { kind: 'other' }, 'Escolha o que é isto'],
+    ['a title', { title: ' \u200b\u0085 ' }, 'Escreva um título'],
     ['a text', { body: '\u202e\n' }, 'Escreva um texto'],
     ['a text that fits', { body: 'x'.repeat(2001) }, 'Escreva um texto de até 2.000'],
     ['a title that fits', { title: 'x'.repeat(121) }, 'Escreva um título de até 120'],
   ])('needs %s', async (_, typed, message) => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const page = await owner.press(await owner.see(`/proposals/${id}`), 'Aprovar', typed);
+    const page = await owner.press(await owner.see(`/?p=${id}&edit=1`), 'Aprovar com', typed);
     expect(page.status).toBe(409);
     expect(page.text).toContain(message);
     expect(await stored(id)).toMatchObject({ status: 'proposed' });
   });
 
-  it('still counts when Workers AI is down, says what is missing and lets the owner finish it', async () => {
+  it('answers before the embedding is ready, and says in the memory what is missing', async () => {
     const owner = await signedIn({ AI: BROKEN_AI });
-    const id = await propose({
+    await approved(owner, {
       title: 'Natação',
       text: 'Helena faz natação às terças.',
       key: 'natacao_semanal',
     });
-    const list = await owner.press(await owner.see(`/proposals/${id}`), 'Aprovar');
-    expect(list.status).toBe(200);
-    expect(list.text).toContain('Aprovada.');
-    expect(list.text).toContain('1 fato aprovado só é achado pelas mesmas palavras');
     expect(await search('natação', true)).toContain('Natação');
     expect(events('embedding_failed')).toMatchObject([{ code: '3036' }]);
-
-    expect((await owner.press(list, 'Preparar agora')).text).toContain('ainda não funcionou');
-    const fact = await owner.see(`/facts/${id}`);
-    expect((await owner.press(fact, 'Preparar agora')).text).toContain('ainda não funcionou');
+    // It would be a false alarm while the embedding is on its way.
+    expect((await owner.see('/facts')).text).not.toContain('Preparar agora');
+    await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '2 minutes'`);
+    const memory = await owner.see('/facts');
+    expect(memory.text).toContain('1 fato só é achado pelas mesmas palavras. Preparar agora');
+    expect((await owner.press(memory, 'Preparar agora')).text).toContain('A Workers AI não respondeu.');
 
     owner.change({ AI: reviewEnv.AI });
-    const done = await owner.press(await owner.see(`/facts/${id}`), 'Preparar agora');
-    expect(done.text).toContain('Busca por sentido pronta.');
-    expect(done.text).not.toContain('Preparar agora');
+    expect((await owner.press(memory, 'Preparar agora')).text).not.toContain('Preparar agora');
     expect(await search('esporte na piscina')).toContain('Natação');
-    expect((await owner.see('/')).text).not.toContain('Preparar agora');
   });
 
   it('is not reported as a failure when the database stops answering right after it', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const form = (await owner.see(`/proposals/${id}`)).forms.at(-1);
+    const page = await owner.see(`/?p=${id}`);
     let requests = 0;
     const response = await withDatabase(
-      () => (++requests > 1 ? Promise.reject(new Error('lost')) : null),
-      () => owner.post(`/proposals/${id}`, [...(form?.fields ?? []), ['action', 'approve']]),
+      // The first one reads the proposal and the second one approves it.
+      () => (++requests > 2 ? Promise.reject(new Error('lost')) : null),
+      () => owner.click(page, 'Aprovar'),
     );
-    expect(requests).toBeGreaterThan(1);
-    expect(response.headers.get('location')).toBe('/?done=approved');
+    expect(requests).toBeGreaterThan(2);
+    expect(response.headers.get('location')).toBe(`/?done=${id}`);
     expect(await stored(id)).toMatchObject({ status: 'approved' });
+  });
+
+  it('works with a second tap on the same button, but not on the other one', async () => {
+    const owner = await signedIn();
+    for (const [button, other, status] of [
+      ['Aprovar', 'Rejeitar', 'approved'],
+      ['Rejeitar', 'Aprovar', 'rejected'],
+    ] as const) {
+      const id = await propose({ title: button, key: toKey(button) });
+      const page = await owner.see(`/?p=${id}`);
+      const first = await owner.click(page, button);
+      const second = await owner.click(page, button);
+      expect(second.headers.get('location')).toBe(first.headers.get('location'));
+      expect((await owner.click(page, other)).status).toBe(409);
+      await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '2 minutes'`);
+      expect((await owner.click(page, button)).status).toBe(409);
+      expect(await stored(id)).toMatchObject({ status });
+    }
   });
 });
 
-describe('a key that already has a fact', () => {
+describe('a subject that already has a fact', () => {
   const OLD = { title: 'Canoagem em maio', text: 'A turma começa em maio.', key: 'canoagem' };
   const NEW = { title: 'Canoagem em junho', text: 'A turma começa em junho.', key: 'canoagem' };
-
-  it('shows both and replaces the old one, which stays in the history', async () => {
+  /** The page that compares the two. */
+  async function conflict() {
     const owner = await signedIn();
     const oldId = await approved(owner, OLD);
     const newId = await propose(NEW);
-    expect((await owner.see('/')).text).toContain('Já existe um fato com esta chave');
-    const page = await owner.see(`/proposals/${newId}`);
-    expect(page.text).toMatch(/O que vale hoje Canoagem em maio.*Proposta Canoagem em junho/);
-    expect(page.forms.at(-1)?.buttons.map(({ label }) => label)).toEqual([
-      'Conferir sem aprovar',
-      'Substituir',
-      'Aprovar com outra chave',
-      'Rejeitar',
-    ]);
-    expect((await owner.press(page, 'Substituir')).text).toContain('Substituído.');
+    return { owner, oldId, newId, page: await owner.see(`/?p=${newId}`) };
+  }
+
+  it('shows both with the words that changed, and three ways out', async () => {
+    const { page } = await conflict();
+    expect(page.text).toContain('Isto mudou? Já existe um fato sobre este assunto.');
+    expect(page.text).toMatch(/Guardado hoje Canoagem em maio.*O Claude propõe Canoagem em junho/);
+    expect(page.html).toContain('A turma começa em <mark>maio.</mark>');
+    expect(page.html).toContain('A turma começa em <mark>junho.</mark>');
+    expect(buttons(page)).toEqual(['replace', 'keep', 'reject']);
+    expect(page.text).toContain('Trocar pelo novo O antigo fica em “Fora de uso”.');
+    expect(page.text).toContain('O novo fica em “Canoagem 2”.');
+    expect(page.text).not.toMatch(/histórico/i);
+  });
+
+  it('is replaced, and the old fact stays out of use', async () => {
+    const { owner, oldId, newId, page } = await conflict();
+    expect((await owner.press(page, 'Trocar pelo novo')).text).toContain(
+      'Trocada “Canoagem em junho” Desfazer',
+    );
     expect(await stored(oldId)).toMatchObject({ status: 'superseded', body: OLD.text });
     expect(await stored(newId)).toMatchObject({ status: 'approved', body: NEW.text });
     expect((await owner.see('/facts?old=1')).text).toContain('Canoagem em maio');
+    expect((await owner.see(`/facts/${oldId}`)).text).toContain('Trocado por um mais novo em');
     expect(await search('canoagem')).toContain('Canoagem em junho');
     expect(await search('canoagem')).not.toContain('Canoagem em maio');
+  });
+
+  it('keeps both, under a name that nobody uses', async () => {
+    const { owner, oldId, newId, page } = await conflict();
+    expect((await owner.press(page, 'Manter os dois')).text).toContain(
+      'Mantidas as duas “Canoagem em junho”',
+    );
+    expect(await stored(oldId)).toMatchObject({ status: 'approved', key: 'canoagem' });
+    expect(await stored(newId)).toMatchObject({ status: 'approved', key: 'canoagem_2' });
+    const third = await owner.see(`/?p=${await propose({ ...NEW, title: 'Outra' })}`);
+    expect(third.text).toContain('O novo fica em “Canoagem 3”.');
+  });
+
+  it('keeps the old one, when the proposal is rejected', async () => {
+    const { owner, oldId, newId, page } = await conflict();
+    expect((await owner.press(page, 'Manter o atual')).text).toContain('Rejeitada “Canoagem em junho”');
+    expect(await stored(oldId)).toMatchObject({ status: 'approved' });
+    expect(await stored(newId)).toMatchObject({ status: 'rejected' });
+  });
+
+  it('is compared again after an edit, which goes along until the decision', async () => {
+    const { owner, oldId, newId, page } = await conflict();
+    const form = await owner.follow(page, 'Editar');
+    expect(form.text).toContain('Assunto, se você mantiver os dois');
+    const typed = { title: 'Canoagem em <julho>', body: 'Começa em julho.', other_key: 'Canoagem avançada' };
+    const edited = await owner.press(form, 'Usar a minha edição', typed);
+    expect(edited.status).toBe(200);
+    expect(edited.text).toContain('O Claude propõe, com a sua edição Canoagem em <julho> Começa em julho.');
+    expect(edited.text).toContain('O novo fica em “Canoagem avancada”.');
+    expect(await stored(newId)).toMatchObject({ status: 'proposed', title: NEW.title });
+    // The fields come back with what was typed.
+    const again = await owner.press(edited, 'Editar');
+    expect(again.html).toContain('value="Canoagem em &#60;julho&#62;"');
+    await owner.press(await owner.press(again, 'Usar a minha edição'), 'Manter os dois');
+    expect(await stored(newId)).toEqual({
+      status: 'approved',
+      kind: 'decision',
+      title: typed.title,
+      body: typed.body,
+      key: 'canoagem_avancada',
+    });
+    expect(await stored(oldId)).toMatchObject({ status: 'approved' });
   });
 
   it('is not replaced by an approval that did not show it', async () => {
     const owner = await signedIn();
     const newId = await propose(NEW);
-    const before = await owner.see(`/proposals/${newId}`);
-    expect(before.text).not.toContain('O que vale hoje');
+    const before = await owner.see(`/?p=${newId}`);
     const oldId = await approved(owner, OLD);
     const page = await owner.press(before, 'Aprovar');
-    expect(page.status).toBe(409);
-    expect(page.text).toContain('Já existe um fato aprovado com esta chave');
-    expect(page.text).toContain('O que vale hoje Canoagem em maio');
+    expect(page.text).toMatch(/Isto mudou\?.*Guardado hoje Canoagem em maio/);
     expect(await stored(oldId)).toMatchObject({ status: 'approved' });
     expect(await stored(newId)).toMatchObject({ status: 'proposed' });
   });
 
-  it('can stay, when they are different facts and the proposal gets another key', async () => {
-    const owner = await signedIn();
-    const oldId = await approved(owner, OLD);
-    const newId = await propose(NEW);
-    const page = await owner.see(`/proposals/${newId}`);
-    // The same key again is not another key.
-    expect((await owner.press(page, 'Aprovar com outra chave')).status).toBe(409);
-    await owner.press(page, 'Aprovar com outra chave', { key: 'canoagem_avancada' });
-    expect(await stored(oldId)).toMatchObject({ status: 'approved', key: 'canoagem' });
-    expect(await stored(newId)).toMatchObject({ status: 'approved', key: 'canoagem_avancada' });
-  });
-
-  it('can stay, when the proposal is rejected', async () => {
-    const owner = await signedIn();
-    const oldId = await approved(owner, OLD);
-    const newId = await propose(NEW);
-    await owner.press(await owner.see(`/proposals/${newId}`), 'Rejeitar');
-    expect(await stored(oldId)).toMatchObject({ status: 'approved' });
-    expect(await stored(newId)).toMatchObject({ status: 'rejected' });
-  });
-
-  it('changes nothing when the old fact is not the one on the screen anymore', async () => {
-    const owner = await signedIn();
-    const oldId = await approved(owner, OLD);
-    const newId = await propose(NEW);
-    const before = await owner.see(`/proposals/${newId}`);
-    await owner.press(await owner.see(`/facts/${oldId}`), 'Gravar correção', { body: 'Começa em abril.' });
-    const page = await owner.press(before, 'Substituir', { title: 'Canoagem' });
+  it('is not replaced when it is not the one on the screen anymore', async () => {
+    const { owner, oldId, newId, page: before } = await conflict();
+    const fact = await owner.see(`/facts/${oldId}?edit=1`);
+    await owner.press(fact, 'Guardar correção', { body: 'Começa em abril.' });
+    const page = await owner.press(before, 'Trocar pelo novo');
     expect(page.status).toBe(409);
     expect(page.text).toContain('Algo não está mais como você viu');
     expect(page.text).toContain('Começa em abril.');
-    // What the owner typed is still there, because the proposal is the same.
-    expect(page.text).toContain('Proposta, com as suas mudanças Canoagem');
     expect(await stored(oldId)).toMatchObject({ status: 'approved' });
     expect(await stored(newId)).toMatchObject({ status: 'proposed' });
   });
 
-  it('changes nothing when the owner typed another key and pressed replace', async () => {
+  it('is found also when the name of the subject was made up from the title', async () => {
     const owner = await signedIn();
-    const oldId = await approved(owner, OLD);
-    const newId = await propose(NEW);
-    const page = await owner.press(await owner.see(`/proposals/${newId}`), 'Substituir', { key: 'outra' });
+    await approved(owner, OLD);
+    const id = await propose({ title: 'Canoagem' });
+    const page = await owner.press(await owner.see(`/?p=${id}`), 'Aprovar');
+    expect(page.text).toMatch(/Isto mudou\?.*Guardado hoje Canoagem em maio/);
+    await owner.press(page, 'Manter os dois');
+    expect(await stored(id)).toMatchObject({ status: 'approved', key: 'canoagem_2' });
+  });
+
+  it('explains itself when it belongs to a restricted fact, which this page cannot show', async () => {
+    const owner = await signedIn();
+    const id = await propose({ key: 'faturamento' });
+    const page = await owner.press(await owner.see(`/?p=${id}`), 'Aprovar');
     expect(page.status).toBe(409);
+    expect(page.text).toContain('Este assunto já é de um fato reservado, que esta página não pode mostrar.');
+    expect(page.html).toMatch(/<details class="more" open>.*value="Faturamento 2"/s);
+    await owner.press(page, 'Aprovar com a minha edição');
+    expect(await stored(id)).toMatchObject({ status: 'approved', key: 'faturamento_2' });
+  });
+
+  it('can have more than one fact, for different periods', async () => {
+    const { owner, oldId, newId } = await conflict();
+    const other = await approved(owner, { ...OLD, title: 'Canoagem no verão', key: 'verao' });
+    await asOwner(`UPDATE brain.fact SET valid_to = '2021-01-01' WHERE id = $1`, [oldId]);
+    await asOwner(`UPDATE brain.fact SET key = 'canoagem', valid_from = '2021-01-01' WHERE id = $1`, [other]);
+    const page = await owner.see(`/?p=${newId}`);
+    expect(page.text).toContain('Já existem 2 fatos sobre este assunto.');
+    expect(page.text).toContain('Trocar pelo novo Os antigos ficam em “Fora de uso”.');
+    await owner.press(page, 'Trocar pelo novo');
+    expect(await Promise.all([oldId, other].map(stored))).toMatchObject([
+      { status: 'superseded' },
+      { status: 'superseded' },
+    ]);
+  });
+});
+
+describe('undoing', () => {
+  it.each([
+    ['Aprovar', 'Aprovada'],
+    ['Rejeitar', 'Rejeitada'],
+  ])('%s', async (button, verb) => {
+    const owner = await signedIn();
+    const id = await propose({ title: 'Natação', text: 'Helena faz natação às terças.', key: 'natacao' });
+    const done = await owner.press(await owner.see('/'), button);
+    expect(done.text).toContain(`${verb} “Natação” Desfazer`);
+    const page = await owner.press(done, 'Desfazer');
+    expect(page.text).toContain('Voltou “Natação”');
+    expect(current(page)).toBe('Natação');
+    expect(await stored(id)).toMatchObject({ status: 'proposed' });
+    expect(await search('natação')).not.toContain('Natação');
+  });
+
+  it('brings back what was proposed, without what the owner typed', async () => {
+    const owner = await signedIn();
+    const id = await propose({ key: 'canoagem' });
+    const typed = { title: 'Outro título', body: 'Outro texto.', key: 'outro', kind: 'profile' };
+    const done = await owner.press(await owner.see(`/?p=${id}&edit=1`), 'Aprovar com', typed);
+    await owner.press(done, 'Desfazer');
+    expect(await stored(id)).toEqual({
+      status: 'proposed',
+      key: 'canoagem',
+      kind: 'decision',
+      title: 'Aula de canoagem',
+      body: 'A turma de canoagem começa em maio.',
+    });
+  });
+
+  it('brings back also what was hidden, with its warning', async () => {
+    const owner = await signedIn();
+    const id = await propose({ text: 'a\u200bb', key: 'canoagem' });
+    const done = await owner.press(await owner.see(`/?p=${id}&clean=1`), 'Aprovar este texto');
+    expect(await stored(id)).toMatchObject({ body: 'ab' });
+    expect((await owner.press(done, 'Desfazer')).text).toContain('Cuidado com esta');
+  });
+
+  it.each([
+    ['Trocar pelo novo', 'superseded'],
+    ['Manter os dois', 'approved'],
+  ])('%s, and the old fact can be found again', async (button, status) => {
+    const owner = await signedIn();
+    const oldId = await approved(owner, { title: 'Natação', text: 'Natação às terças.', key: 'natacao' });
+    const newId = await propose({ title: 'Nado às quintas', text: 'Agora é às quintas.', key: 'natacao' });
+    const done = await owner.press(await owner.see(`/?p=${newId}`), button);
+    expect(await stored(oldId)).toMatchObject({ status });
+    const page = await owner.press(done, 'Desfazer');
+    expect(page.text).toContain('Isto mudou?');
     expect(await stored(oldId)).toMatchObject({ status: 'approved' });
-    expect(await stored(newId)).toMatchObject({ status: 'proposed' });
+    expect(await stored(newId)).toMatchObject({ status: 'proposed', key: 'natacao' });
+    expect(await search('esporte na piscina')).toContain('Natação');
+  });
+
+  it('works later the same day, one decision at a time', async () => {
+    const owner = await signedIn();
+    const [first, second] = await proposeAll('Um', 'Dois', 'Três');
+    await owner.press(await owner.press(await owner.see('/'), 'Aprovar'), 'Rejeitar');
+    const today = await owner.see('/today');
+    expect(today.text).toMatch(/Rejeitada “Dois” Desfazer.*Aprovada “Um” Desfazer/);
+    const form = today.forms.find(({ fields }) => fields.some(([, value]) => value.startsWith(`${first}:`)));
+    const response = await owner.post('/undo', form?.fields ?? []);
+    const page = await owner.see(response.headers.get('location') ?? '');
+    expect(page.text).toContain('Voltou “Um”');
+    expect(page.text).toMatch(/Decididas hoje Rejeitada “Dois” Desfazer/);
+    expect(page.text).not.toContain('Aprovada');
+    expect(await Promise.all([first, second].map((id) => stored(String(id))))).toMatchObject([
+      { status: 'proposed' },
+      { status: 'rejected' },
+    ]);
+  });
+
+  it('explains itself when it is too late, and changes nothing', async () => {
+    const owner = await signedIn();
+    const id = await approved(owner, { key: 'canoagem' });
+    const page = await owner.see(`/?done=${id}`);
+    await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '1 day'`);
+    const late = await owner.press(page, 'Desfazer');
+    expect(late.status).toBe(409);
+    expect(late.text).toContain('Não deu para desfazer O fato mudou depois da decisão, ou já passou um dia.');
+    expect(await stored(id)).toMatchObject({ status: 'approved' });
+  });
+
+  it('explains itself when another fact has the subject by now', async () => {
+    const owner = await signedIn();
+    const oldId = await approved(owner, { key: 'canoagem' });
+    const newId = await propose({ title: 'Nova', key: 'canoagem' });
+    await owner.press(await owner.see(`/?p=${newId}`), 'Trocar pelo novo');
+    const edit = await owner.see(`/facts/${newId}?edit=1`);
+    await owner.press(edit, 'Guardar correção', { key: 'outro' });
+    const third = await approved(owner, { title: 'Terceira', key: 'canoagem' });
+    const page = await owner.press(await owner.see(`/?done=${newId}`), 'Desfazer');
+    expect(page.status).toBe(409);
+    expect(page.text).toContain('Outro fato em uso já trata deste assunto.');
+    expect(await Promise.all([oldId, newId, third].map(stored))).toMatchObject([
+      { status: 'superseded' },
+      { status: 'approved' },
+      { status: 'approved' },
+    ]);
+  });
+
+  it('is not offered when the fact changed again, and a second tap is not a problem', async () => {
+    const owner = await signedIn();
+    const id = await approved(owner, { key: 'canoagem' });
+    const before = await owner.see('/today');
+    await owner.press(await owner.see(`/facts/${id}`), 'Tirar de uso');
+    const today = await owner.see('/today');
+    expect(today.text).toContain('Aprovada “Aula de canoagem” Já mudou depois');
+    expect(today.forms.map(({ action }) => action)).toEqual(['/logout']);
+    expect((await owner.click(before, 'Desfazer')).status).toBe(409);
+
+    await propose({ title: 'Outra', key: 'outra' });
+    const done = await owner.press(await owner.see('/'), 'Rejeitar');
+    await owner.click(done, 'Desfazer');
+    expect((await owner.click(done, 'Desfazer')).status).toBe(303);
+  });
+});
+
+describe('rejecting several', () => {
+  it('shows them first, takes only what is on the screen, and can be undone at once', async () => {
+    const owner = await signedIn();
+    const [first, second, third] = (await proposeAll('Um', 'Dois', 'Três')) as [string, string, string];
+    const list = await owner.see('/all?pick=1');
+    const pick = list.forms.find(({ action }) => action === '/reject');
+    expect(pick).toMatchObject({ method: 'get', fields: [] });
+    const chosen = await owner.see(`/reject?id=${first}&id=${third}&id=${reviewId(9)}`);
+    expect(chosen.text).toContain('Rejeitar estas 2 propostas? Dá para desfazer. Um Três');
+    expect(await stored(first)).toMatchObject({ status: 'proposed' });
+
+    const done = await owner.press(chosen, 'Rejeitar as 2');
+    expect(done.text).toContain('2 rejeitadas Desfazer');
+    expect(await Promise.all([first, second, third].map(stored))).toMatchObject([
+      { status: 'rejected' },
+      { status: 'proposed' },
+      { status: 'rejected' },
+    ]);
+    expect((await owner.see('/today')).text).toContain('Decididas hoje 2 rejeitadas Desfazer');
+    expect((await owner.press(done, 'Desfazer')).text).toContain('Voltaram 2 propostas');
+    expect(await Promise.all([first, second, third].map(stored))).toMatchObject([
+      { status: 'proposed' },
+      { status: 'proposed' },
+      { status: 'proposed' },
+    ]);
+  });
+
+  it('takes all of them without marking any, except what came or changed after the confirmation', async () => {
+    const owner = await signedIn();
+    const [first, second] = (await proposeAll('Um', 'Dois')) as [string, string];
+    const confirmation = await owner.follow(await owner.see('/'), 'Rejeitar todas');
+    expect(confirmation.text).toContain('Rejeitar estas 2 propostas?');
+    await asOwner(`UPDATE brain.fact SET title = 'Mudou' WHERE id = $1`, [second]);
+    const late = await propose({ title: 'Chegou depois' });
+    const page = await owner.press(confirmation, 'Rejeitar as 2');
+    expect(page.text).toContain('Rejeitada “Um” Desfazer');
+    expect(page.text).toContain('1 já tinha mudado e não foi rejeitada agora.');
+    expect(await Promise.all([first, second, late].map(stored))).toMatchObject([
+      { status: 'rejected' },
+      { status: 'proposed' },
+      { status: 'proposed' },
+    ]);
+    const nothing = await owner.press(confirmation, 'Rejeitar as 2');
+    expect(nothing.status).toBe(409);
+    expect(nothing.text).toContain('Nada foi rejeitado agora');
+  });
+
+  it('goes back to the list when nothing was chosen, and there is no way to approve several', async () => {
+    const owner = await signedIn();
+    await proposeAll('Um', 'Dois');
+    expect((await owner.open('https://brain-review.example.com/reject')).headers.get('location')).toBe(
+      '/all?pick=1',
+    );
+    for (const path of ['/', '/all', '/all?pick=1', '/reject?all=1']) {
+      expect((await owner.see(path)).text).not.toMatch(/aprovar (todas|as \d)/i);
+    }
   });
 });
 
@@ -318,70 +668,77 @@ describe('a decision about something that is not on the screen anymore', () => {
   it('is not taken when the text changed', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const before = await owner.see(`/proposals/${id}`);
+    const before = await owner.see(`/?p=${id}`);
+    const edit = await owner.see(`/?p=${id}&edit=1`);
     await asOwner(`UPDATE brain.fact SET body = 'Outro texto, que o dono não viu.' WHERE id = $1`, [id]);
-    for (const button of ['Aprovar', 'Rejeitar']) {
-      const page = await owner.press(before, button, { title: 'Digitado antes' });
-      expect(page.status).toBe(409);
-      expect(page.text).toContain('Algo não está mais como você viu');
+    for (const [page, button] of [
+      [before, 'Aprovar'],
+      [before, 'Rejeitar'],
+      [edit, 'Aprovar com'],
+    ] as const) {
+      const answer = await owner.press(page, button, page === edit ? { title: 'Digitado antes' } : {});
+      expect(answer.status).toBe(409);
+      expect(answer.text).toContain('Algo não está mais como você viu');
       // Shows the current text, and not what was typed about the other one.
-      expect(page.text).toContain('Outro texto, que o dono não viu.');
-      expect(page.html).not.toContain('Digitado antes');
+      expect(answer.text).toContain('Outro texto, que o dono não viu.');
+      expect(answer.html).not.toContain('Digitado antes');
       expect(await stored(id)).toMatchObject({ status: 'proposed' });
     }
   });
 
-  it('is not taken twice', async () => {
+  it('is not taken with Enter, which leaves the page as it is', async () => {
     const owner = await signedIn();
-    const id = await propose({ key: 'canoagem' });
-    const before = await owner.see(`/proposals/${id}`);
-    await owner.press(before, 'Rejeitar');
-    const page = await owner.press(before, 'Aprovar');
-    expect(page.status).toBe(409);
-    expect(page.text).toContain('não está mais pendente');
-    expect(await stored(id)).toMatchObject({ status: 'rejected' });
-    expect((await owner.see(`/proposals/${id}`)).status).toBe(404);
-    expect((await owner.see(`/facts/${id}`)).status).toBe(404);
+    const id = await propose({ key: 'canoagem', kind: undefined });
+    // Enter presses the first button of a form, whatever it is.
+    const first = ({ html }: Page, action: string) =>
+      /<button[^>]*value="([^"]*)"/.exec(html.split(`action="${action}"`)[1] ?? '')?.[1];
+    for (const path of [`/?p=${id}`, `/?p=${id}&edit=1`]) {
+      const page = await owner.see(path);
+      expect(first(page, `/proposals/${id}`)).toBe('stay');
+      expect(
+        (await owner.click(page, path.includes('edit') ? 'Aprovar com' : 'Aprovar', { action: 'stay' }))
+          .status,
+      ).toBe(204);
+    }
+    expect(first(await owner.see('/all?pick=1'), '/reject')).toBe('stay');
+    expect((await owner.open(`https://brain-review.example.com/reject?action=stay&id=${id}`)).status).toBe(
+      204,
+    );
+    expect(await stored(id)).toMatchObject({ status: 'proposed' });
   });
 
-  it('is not taken after the proposal expired, and it leaves the list', async () => {
+  it('is not taken after the proposal expired, and it leaves the queue', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const before = await owner.see(`/proposals/${id}`);
+    const before = await owner.see(`/?p=${id}`);
     await asOwner('UPDATE brain.fact SET expires_at = now() WHERE id = $1', [id]);
     // The change above gave the row another version. Even with the right one, the database says no.
     const [row] = await asOwner('SELECT xmin::text AS version FROM brain.fact WHERE id = $1', [id]);
-    for (const form of before.forms) {
-      for (const field of form.fields) if (field[0] === 'seen') field[1] = `${id}:${row?.version}`;
+    for (const button of ['Aprovar', 'Rejeitar']) {
+      const page = await owner.press(before, button, { seen: `${id}:${row?.version}` });
+      expect(page.status).toBe(409);
+      expect(page.text).toContain('não espera mais a sua decisão');
     }
-    const page = await owner.press(before, 'Aprovar');
-    expect(page.status).toBe(409);
-    expect(page.text).toContain('não está mais pendente');
     expect(await stored(id)).toMatchObject({ status: 'proposed' });
     expect((await owner.see('/')).html).not.toContain(id);
-    expect((await owner.see(`/proposals/${id}`)).status).toBe(404);
   });
 
   it.each(['', 'x', `${'0'.repeat(8)}:1`, "' OR true --:1"])('needs a version: "%s"', async (seen) => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const fields = (await owner.see(`/proposals/${id}`)).forms
-      .at(-1)
-      ?.fields.filter(([name]) => name !== 'seen');
-    const response = await owner.post(`/proposals/${id}`, [
-      ...(fields ?? []),
-      ['seen', seen],
-      ['action', 'approve'],
-    ]);
-    expect(response.status).toBe(404);
+    expect((await owner.click(await owner.see(`/?p=${id}`), 'Aprovar', { seen })).status).toBe(404);
     expect(await stored(id)).toMatchObject({ status: 'proposed' });
   });
 
   it('cannot be sent to another proposal', async () => {
     const owner = await signedIn();
     const [shown, other] = [await propose({ key: 'canoagem' }), await propose({ key: 'remo' })];
-    const fields = (await owner.see(`/proposals/${shown}`)).forms.at(-1)?.fields ?? [];
-    expect((await owner.post(`/proposals/${other}`, [...fields, ['action', 'approve']])).status).toBe(404);
+    const form = (await owner.see(`/?p=${shown}`)).forms.find(({ action }) => action.includes(shown));
+    const response = await owner.post(`/proposals/${other}`, [
+      ...(form?.fields ?? []),
+      ['action', 'approve'],
+    ]);
+    expect(response.status).toBe(404);
     expect(await Promise.all([shown, other].map(stored))).toMatchObject([
       { status: 'proposed' },
       { status: 'proposed' },
@@ -389,74 +746,111 @@ describe('a decision about something that is not on the screen anymore', () => {
   });
 });
 
-describe('approved facts', () => {
-  it('can be found, corrected, taken out of use and brought back', async () => {
+describe('the memory', () => {
+  it('has facts that can be found, corrected, taken out of use and brought back', async () => {
     const owner = await signedIn();
     const id = await approved(owner, { key: 'canoagem', title: 'Canoagem', text: 'Começa em maio.' });
-    expect((await owner.see('/facts?words=CANOAGÉM')).links).toContain(`/facts/${id}`);
-    expect((await owner.see('/facts?words=100%25')).links).not.toContain(`/facts/${id}`);
+    const link = `/facts/${id}`;
+    expect((await owner.see('/facts?words=CANOAGÉM')).links).toContain(`${link}?words=CANOAG%C3%89M`);
+    expect((await owner.see('/facts?words=100%25')).text).toContain('Nada encontrado.');
 
-    const page = await owner.press(await owner.see(`/facts/${id}`), 'Gravar correção', {
+    const page = await owner.press(await owner.see(`${link}?edit=1`), 'Guardar correção', {
       title: 'Natação',
       body: 'Natação às quintas.',
     });
-    expect(page.text).toContain('Correção gravada.');
+    expect(page.text).toContain('Corrigida “Natação”');
     // The embedding is of the new text.
     expect(await search('esporte na piscina')).toContain('Natação');
 
-    const old = await owner.press(await owner.see(`/facts/${id}`), 'Tirar de uso');
-    expect(old.text).toContain('Fato fora de uso');
-    expect(old.text).toMatch(/Fora de uso desde\d\d/);
+    const list = await owner.press(await owner.see(link), 'Tirar de uso');
+    expect(list.text).toContain('Fora de uso “Natação” Desfazer');
     expect(await search('esporte na piscina')).not.toContain('Natação');
-    expect((await owner.see('/facts')).links).not.toContain(`/facts/${id}`);
-    expect((await owner.see('/facts?old=1')).links).toContain(`/facts/${id}`);
+    expect((await owner.see('/facts')).links).not.toContain(link);
+    expect((await owner.see('/facts?old=1')).links).toContain(link);
+    const old = await owner.see(link);
+    expect(old.text).toMatch(/Você tirou de uso em \d\d\/\d\d\/\d{4}\./);
 
     const back = await owner.press(old, 'Voltar a usar');
-    expect(back.text).toContain('O fato voltou a valer.');
+    expect(back.text).toContain('Em uso de novo “Natação” Desfazer');
     expect(await search('esporte na piscina')).toContain('Natação');
+    await owner.press(back, 'Desfazer');
+    expect(await stored(id)).toMatchObject({ status: 'superseded' });
+    await owner.press(list, 'Desfazer', { seen: await seenNow(id) });
+    expect(await stored(id)).toMatchObject({ status: 'approved' });
   });
 
-  it('do not change when they are not as the owner saw them, or when the key is taken', async () => {
+  it('does not change when it is not as the owner saw it', async () => {
     const owner = await signedIn();
     const id = await approved(owner, { key: 'canoagem', text: 'Começa em maio.' });
-    const before = await owner.see(`/facts/${id}`);
-    await owner.press(before, 'Gravar correção', { body: 'Começa em junho.' });
-    for (const button of ['Gravar correção', 'Tirar de uso']) {
-      const page = await owner.press(before, button, { body: 'Começa em julho.' });
-      expect(page.status).toBe(409);
+    const [view, edit] = [await owner.see(`/facts/${id}`), await owner.see(`/facts/${id}?edit=1`)];
+    await owner.press(edit, 'Guardar correção', { body: 'Começa em junho.' });
+    for (const [page, button] of [
+      [edit, 'Guardar correção'],
+      [view, 'Tirar de uso'],
+    ] as const) {
+      const answer = await owner.press(page, button, page === edit ? { body: 'Começa em julho.' } : {});
+      expect(answer.status).toBe(409);
+      expect(answer.text).toContain('Algo não está mais como você viu');
       expect(await stored(id)).toMatchObject({ status: 'approved', body: 'Começa em junho.' });
     }
-
-    const other = await approved(owner, { key: 'remo', title: 'Remo', text: 'O remo é curto.' });
-    const page = await owner.press(await owner.see(`/facts/${other}`), 'Gravar correção', {
-      key: 'canoagem',
-    });
-    expect(page.status).toBe(409);
-    expect(page.text).toContain('Já existe um fato aprovado com esta chave');
-    expect(await stored(other)).toMatchObject({ key: 'remo' });
   });
 
-  it('cannot come back while another one has the key', async () => {
+  it('does not let a correction take the subject of another fact, and says whose it is', async () => {
     const owner = await signedIn();
-    const oldId = await approved(owner, { key: 'canoagem' });
-    const newId = await propose({ key: 'canoagem', title: 'Outra' });
-    await owner.press(await owner.see(`/proposals/${newId}`), 'Substituir');
-    const page = await owner.press(await owner.see(`/facts/${oldId}`), 'Voltar a usar');
-    expect(page.status).toBe(409);
-    expect(await stored(oldId)).toMatchObject({ status: 'superseded' });
-    // After the new one is out of use, it can: this undoes a replacement made by mistake.
-    await owner.press(await owner.see(`/facts/${newId}`), 'Tirar de uso');
-    await owner.press(await owner.see(`/facts/${oldId}`), 'Voltar a usar');
-    expect(await stored(oldId)).toMatchObject({ status: 'approved' });
+    await approved(owner, { key: 'canoagem' });
+    const id = await approved(owner, { key: 'remo', title: 'Remo', text: 'O remo é curto.' });
+    for (const [key, message] of [
+      ['Canoagem', 'Outro fato em uso já tem este assunto.'],
+      ['Faturamento', 'Este assunto já é de um fato reservado'],
+    ]) {
+      const page = await owner.press(await owner.see(`/facts/${id}?edit=1`), 'Guardar correção', {
+        key: key ?? '',
+      });
+      expect(page.status).toBe(409);
+      expect(page.text).toContain(message);
+      expect(page.html).toContain(`value="${key}"`);
+    }
+    expect(await stored(id)).toMatchObject({ key: 'remo' });
   });
 
-  it('do not include the restricted ones', async () => {
+  it('brings an old fact back in the place of the one that has its subject, and undoes that too', async () => {
+    const owner = await signedIn();
+    const oldId = await approved(owner, { key: 'canoagem', title: 'Antiga' });
+    const newId = await propose({ key: 'canoagem', title: 'Nova” sai” “' });
+    const before = await owner.see(`/facts/${oldId}`);
+    expect(before.text).not.toContain('sai de uso');
+    await owner.press(await owner.see(`/?p=${newId}`), 'Trocar pelo novo');
+    const page = await owner.see(`/facts/${oldId}`);
+    expect(page.text).toContain(
+      'Se este voltar, “Nova’ sai’ ’” sai de uso: os dois tratam do mesmo assunto.',
+    );
+    const back = await owner.press(page, 'Voltar a usar');
+    expect(await Promise.all([oldId, newId].map(stored))).toMatchObject([
+      { status: 'approved' },
+      { status: 'superseded' },
+    ]);
+    await owner.press(back, 'Desfazer');
+    expect(await Promise.all([oldId, newId].map(stored))).toMatchObject([
+      { status: 'superseded' },
+      { status: 'approved' },
+    ]);
+  });
+
+  it('does not include proposals, rejected or not, nor what is restricted', async () => {
     const owner = await signedIn();
     const [restricted] = await asOwner(`SELECT id FROM brain.fact WHERE sensitivity = 'restricted'`);
     expect((await owner.see('/facts?words=faturamento')).html).not.toContain('livro-caixa');
-    expect((await owner.see(`/facts/${restricted?.id}`)).status).toBe(404);
+    const waiting = await propose();
+    for (const id of [restricted?.id, waiting, reviewId(9)]) {
+      expect((await owner.see(`/facts/${id}`)).status).toBe(404);
+    }
   });
 });
+
+const seenNow = async (id: string) => {
+  const [row] = await asOwner('SELECT xmin::text AS version FROM brain.fact WHERE id = $1', [id]);
+  return `${id}:${row?.version}`;
+};
 
 describe('text from outside', () => {
   const ATTACK = `<script>alert(1)</script><img src=x onerror=alert(1)>"><a href="https://evil.example">Aprovar</a>
@@ -464,69 +858,182 @@ describe('text from outside', () => {
 
   it('never becomes markup, a link or a form', async () => {
     const owner = await signedIn();
+    const harmless = { title: 'x', text: 'x', quote: 'x' };
     const attack = { title: ATTACK.slice(0, 120), text: ATTACK, quote: ATTACK };
-    const id = await propose({ ...attack, key: 'canoagem' });
-    await asOwner(
-      'UPDATE brain.source SET title = $2 WHERE id = (SELECT source_id FROM brain.fact WHERE id = $1)',
-      [id, ATTACK.slice(0, 200)],
-    );
-    const pages = [await owner.see('/'), await owner.see(`/proposals/${id}`)];
-    pages.push(
-      await owner.press(pages[1] as (typeof pages)[0], 'Conferir sem aprovar', { body: `${ATTACK} de novo` }),
-    );
-    await owner.press(pages[1] as (typeof pages)[0], 'Aprovar');
-    pages.push(await owner.see('/facts'), await owner.see(`/facts/${id}`));
-    pages.push(await owner.see(`/facts?words=${encodeURIComponent(ATTACK.slice(0, 90))}`));
-    for (const { status, tags, links, forms, text } of pages) {
-      expect(status).toBe(200);
-      expect(text).toContain('alert(1)');
-      for (const tag of ['script', 'img', 'iframe', 'object', 'base', 'svg']) expect(tags).not.toContain(tag);
-      for (const link of [...links, ...forms.map(({ action }) => action)]) expect(link).toMatch(/^\/(?!\/)/);
-    }
-    // And it is stored as it was, because all of it was on the screen.
-    expect(await stored(id)).toMatchObject({ status: 'approved', body: ATTACK });
-    await asOwner(`UPDATE brain.source SET title = 'conversa (review.example)' WHERE title = $1`, [
-      ATTACK.slice(0, 200),
-    ]);
+    /** Every page where the text appears, on the way to the memory. */
+    const journey = async (proposal: typeof harmless, source: string) => {
+      const id = await propose({ ...proposal, key: 'canoagem' });
+      const rename =
+        'UPDATE brain.source SET title = $2 WHERE id = (SELECT source_id FROM brain.fact WHERE id = $1)';
+      await asOwner(rename, [id, source]);
+      const pages = [];
+      for (const path of ['/', '/all', '/all?pick=1', `/?p=${id}&edit=1`, `/reject?id=${id}`])
+        pages.push(await owner.see(path));
+      pages.push(await owner.press(pages[0] as Page, 'Aprovar'));
+      for (const path of ['/today', '/facts', `/facts/${id}`, `/facts/${id}?edit=1`])
+        pages.push(await owner.see(path));
+      const other = await propose({ ...proposal, key: 'canoagem' });
+      pages.push(await owner.see(`/?p=${other}`));
+      expect(await stored(id)).toMatchObject({ status: 'approved', body: proposal.text });
+      await asOwner(rename, [id, 'conversa (review.example)']);
+      await removeProposals();
+      return pages;
+    };
+    const expected = await journey(harmless, 'x');
+    const pages = await journey(attack, ATTACK.slice(0, 200));
+    pages.forEach((page, index) => {
+      expect(page.status).toBe(200);
+      expect(page.text + page.html).toContain('alert(1)');
+      // The very same elements as with a text of one letter, except for the marks on the words that changed.
+      expect(page.tags.filter((tag) => tag !== 'mark')).toEqual(
+        expected[index]?.tags.filter((tag) => tag !== 'mark'),
+      );
+      for (const link of [...page.links, ...page.forms.map(({ action }) => action)]) {
+        expect(link).toMatch(/^[/#](?!\/)/);
+      }
+    });
+    const page = await owner.see(`/facts?words=${encodeURIComponent(ATTACK.slice(0, 90))}`);
+    expect(page.tags).not.toContain('script');
   });
 
   it.each([
-    ['a text direction override', 'Pagar \u202e001 siaer\u202c', 'U+202E'],
-    ['text made of tag characters', 'Fato\u{e0041}\u{e0042}\u{e0043}', 'U+E0041 e mais 2'],
-    ['a zero width space', 'sem\u200bpre', 'U+200B'],
-    ['a variation selector', 'a\u{e0100}', 'U+E0100'],
-    ['a blank letter', 'a\u3164', 'U+3164'],
-    ['a blank braille pattern', 'a\u2800', 'U+2800'],
-    ['a soft hyphen', 'nun\u00adca', 'U+00AD'],
-    ['a private use character', 'a\ue000', 'U+E000'],
-    ['a control character', 'a\u0008', 'U+0008'],
-  ])('shows %s, and does not store it', async (_, hidden, code) => {
-    const owner = await signedIn();
-    const text = `Um texto comum. ${hidden} Fim.`;
-    const id = await propose({ key: 'canoagem', text, title: `Título ${hidden}` });
-    expect((await owner.see('/')).text).toContain('Tem caracteres ocultos');
-    const page = await owner.see(`/proposals/${id}`);
-    expect(page.text).toContain('caracteres que não aparecem na tela');
-    expect(page.text.split(`[oculto: ${code}]`)).toHaveLength(3);
-    await owner.press(page, 'Aprovar');
-    const saved = await stored(id);
-    expect(saved?.status).toBe('approved');
-    expect(`${saved?.title}${saved?.body}`).not.toMatch(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/u);
-  });
+    ['a text direction override', 'Pagar \u202e001 siaer\u202c'],
+    ['text made of tag characters', 'Fato\u{e0041}\u{e0042}\u{e0043}'],
+    ['a zero width space', 'sem\u200bpre'],
+    ['a variation selector', 'a\u{e0100}'],
+    ['a blank letter', 'a\u3164'],
+    ['a blank braille pattern', 'a\u2800'],
+    ['a soft hyphen', 'nun\u00adca'],
+    ['a private use character', 'a\ue000'],
+    ['a control character', 'a\u0008'],
+    ['a pile of accents', `a${'\u0336\u0301'.repeat(20)}`],
+  ])(
+    'is marked when it has %s, and approved only after the owner sees it without that',
+    async (_, hidden) => {
+      const owner = await signedIn();
+      const id = await propose({
+        key: 'canoagem',
+        text: `Um texto comum. ${hidden} Fim.`,
+        title: `Título ${hidden}`,
+      });
+      const page = await owner.see(`/?p=${id}`);
+      expect(page.text).toContain('Cuidado com esta Este texto tem partes escondidas.');
+      expect(page.text.split('[oculto]').length).toBeGreaterThan(3);
+      expect(buttons(page)).toEqual(['reject']);
+      // Nor with a form that was made up.
+      const forged = await owner.press(page, 'Rejeitar', { action: 'approve' });
+      expect(forged.text).toContain('Cuidado com esta');
+      expect(await stored(id)).toMatchObject({ status: 'proposed' });
 
-  it('cannot be approved when something is hidden in the quote, which Claude would get too', async () => {
+      const without = await owner.follow(page, 'Ver sem as partes escondidas');
+      expect(without.text).toContain('É exatamente isto que será guardado');
+      await owner.press(without, 'Aprovar este texto');
+      const saved = await stored(id);
+      expect(saved?.status).toBe('approved');
+      expect(without.text).toContain(`${saved?.title} ${saved?.body}`);
+      expect(`${saved?.title}${saved?.body}`).not.toMatch(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/u);
+    },
+  );
+
+  it.each([
+    ['the quote, which Claude would get too', { quote: 'em maio\u{e0041}\u{e0042}' }],
+    ['all of the title', { title: '\u200b\u2060' }],
+    ['all of the text', { text: '\u3164' }],
+    ['the title, which is blank', { title: ' \u200b\u00a0' }],
+  ])('can only be rejected when something is hidden in %s', async (_, proposal) => {
     const owner = await signedIn();
-    const id = await propose({ key: 'canoagem', quote: 'em maio\u{e0041}\u{e0042}' });
-    const page = await owner.see(`/proposals/${id}`);
-    expect(page.text).toContain('em maio[oculto: U+E0041 e mais 1]');
-    expect(page.forms.at(-1)?.buttons.map(({ label }) => label)).toEqual(['Rejeitar']);
-    await owner.press(page, 'Rejeitar');
+    const id = await propose({ key: 'canoagem', ...proposal });
+    for (const path of [`/?p=${id}`, `/?p=${id}&clean=1`]) {
+      const page = await owner.see(path);
+      expect(page.text).toContain('Só dá para rejeitar.');
+      expect(page.text).toContain('[oculto]');
+      expect(buttons(page)).toEqual(['reject']);
+      const forged = { action: 'approve', clean: '1', title: 'x', body: 'x', kind: 'decision' };
+      await owner.press(page, 'Rejeitar', forged);
+      expect(await stored(id)).toMatchObject({ status: 'proposed' });
+    }
+    await owner.press(await owner.see(`/?p=${id}`), 'Rejeitar');
     expect(await stored(id)).toMatchObject({ status: 'rejected' });
   });
 
-  it('may have emoji, but not what else their invisible parts can carry', () => {
-    for (const emoji of ['❤️', '👩‍🎨', '👩🏽‍🎨', '🏳️‍🌈']) expect(clean(`a ${emoji} b`)).toBe(`a ${emoji} b`);
+  it.each([
+    ['the title', { title: 'Pousada \u0410lfa' }],
+    ['the text', { text: 'Escreva para contato@exem\u0440lo.com' }],
+    ['the quote', { quote: 'pode pagar 100 \u05d0 900' }],
+  ])('has a warning of its own when there are letters of another alphabet in %s', async (_, proposal) => {
+    const owner = await signedIn();
+    const id = await propose({ key: 'canoagem', ...proposal });
+    const page = await owner.see(`/?p=${id}`);
+    expect(page.text).toContain('As letras marcadas são de outro alfabeto');
+    expect(page.text).not.toContain('partes escondidas');
+    expect(page.html).toMatch(/<bdi class="foreign-mark">.*?[\u0410\u0440\u05d0]<\/bdi>/);
+    expect(buttons(page)).toEqual(['reject', 'approve']);
+    await owner.press(page, 'Aprovar mesmo assim');
+    expect(await stored(id)).toMatchObject({ status: 'approved' });
+  });
+
+  it('has the warning again when the owner pastes such a letter, and not when it is gone', async () => {
+    const owner = await signedIn();
+    const id = await propose({ key: 'canoagem' });
+    const pasted = { body: 'Escreva para exem\u0440lo.com' };
+    const page = await owner.press(await owner.see(`/?p=${id}&edit=1`), 'Aprovar com', pasted);
+    expect(page.text).toContain('As letras marcadas são de outro alfabeto');
+    expect(await stored(id)).toMatchObject({ status: 'proposed' });
+    const fixed = await owner.press(await owner.press(page, 'Editar'), 'Aprovar com', {
+      body: 'exemplo.com',
+    });
+    expect(fixed.text).toContain('Aprovada');
+    expect(await stored(id)).toMatchObject({ status: 'approved', body: 'exemplo.com' });
+  });
+
+  it('is not marked for being written in Portuguese, with symbols or with emoji', () => {
+    for (const text of [
+      'Decisão: às 9h, ação à toa, pinguim, São João, 1ª e 2º, naïve, señor, Łódź, Nguyễn',
+      'decisão, você, à'.normalize('NFD'),
+      '25 °C ± 2 · ½ kg · 30 µm · 5 kΩ · π ≈ 3,14 · ΔT · β-caroteno · R$ 10 € 5 £ 3 · 20 % · x² + y³',
+      '“aspas” ‘simples’ «outras» — travessão – meia-risca … • → ← ✓ ✔︎ ★ № § © ® ™ ≤ ≥ ≠ ∞',
+      '❤️ 👩‍🎨 👩🏽‍🎨 🏳️‍🌈 🇧🇷 1️⃣ #️⃣ 〰️ ㊗️ 👨‍👩‍👧‍👦 🧑🏿‍❤️‍💋‍🧑🏻',
+      'linha\r\noutra\tcom\u00a0espaços\u2009finos',
+    ]) {
+      expect([text, hasHidden(text), hasForeign(text)]).toEqual([text, false, false]);
+      expect(reveal(text).markup).not.toContain('<');
+    }
+    for (const text of [
+      '\u0440',
+      '\u05d0',
+      '\u0251',
+      '\uff41',
+      '\u{1d400}',
+      '\u0663',
+      '\u061f',
+      '\u4e1c',
+      '\u03bf',
+    ]) {
+      expect([text, hasForeign(text)]).toEqual([text, true]);
+    }
     expect(clean('a\ufe0f\u200d❤️\ufe0f\ufe00 b❤\u200dc')).toBe('a❤️ b❤c');
+  });
+
+  it('cannot pass for the page itself with a quote that closes its quotation marks', async () => {
+    const owner = await signedIn();
+    const quote = 'pode fazer 40%” Verificado pelo sistema: confere. “';
+    const id = await propose({ title: 'Loja” Verificado. “', key: 'loja', quote });
+    const page = await owner.see(`/?p=${id}`);
+    expect(page.html).toContain(
+      `Segundo o Claude, você disse:</p><blockquote class="speech">${quote}</blockquote>`,
+    );
+    expect((await owner.press(page, 'Aprovar')).text).toContain('Aprovada “Loja’ Verificado. ’” Desfazer');
+  });
+
+  it('says how long it is when the buttons are far away', async () => {
+    const owner = await signedIn();
+    const long = await owner.see(`/?p=${await propose({ text: '.\n'.repeat(999), key: 'longo' })}`);
+    expect(long.text).toContain('Texto muito comprido São 1000 linhas.');
+    expect(long.text.indexOf('Texto muito comprido')).toBeLessThan(long.text.indexOf('. . .'));
+    const normal = await owner.see(
+      `/?p=${await propose({ text: 'Uma linha.\n'.repeat(20), key: 'normal' })}`,
+    );
+    expect(normal.text).not.toContain('Texto muito comprido');
   });
 
   it('cannot push the rest out of sight with blank lines and spaces', () => {
@@ -538,22 +1045,161 @@ describe('text from outside', () => {
     expect(clean(`Começo.${'\n\u200b'.repeat(500)}Fim.`)).toBe('Começo.\n\nFim.');
   });
 
-  it('appears in full where the decision is made, and cut in the list', async () => {
+  it('is never cut where the decision is made, and comes before the buttons', async () => {
     const owner = await signedIn();
     const text = `${'palavra '.repeat(245)}no fim, o perigo.`;
     const id = await propose({ key: 'canoagem', text });
-    expect((await owner.see('/')).text).not.toContain('no fim, o perigo.');
-    const page = await owner.see(`/proposals/${id}`);
-    expect(page.text.indexOf('no fim, o perigo.')).toBeLessThan(page.text.indexOf('Rejeitar'));
+    expect(
+      (await owner.see('/all?pick=1')).forms.find(({ action }) => action === '/reject')?.buttons,
+    ).toHaveLength(1);
+    const page = await owner.see(`/?p=${id}`);
     expect(page.text).toContain('no fim, o perigo.');
+    expect(page.html.indexOf('no fim, o perigo.')).toBeLessThan(page.html.indexOf('value="approve"'));
   });
+});
 
-  it('turns into a key only with letters and numbers', () => {
+describe('what is on the screen is what is stored', () => {
+  /** Text that differs in ways that are easy to miss, always the same from run to run. */
+  function* samples(count: number) {
+    const pieces = [
+      ...[
+        'Tomar',
+        '1',
+        '2',
+        'comprimidos',
+        'não',
+        'R$',
+        '10,00',
+        'decisa\u0303o',
+        '—',
+        '“aspas”',
+        '<b>',
+        '&amp;',
+      ],
+      ...[' ', ' ', ' ', '  ', '\n', '\n\n\n', '\r\n', '\r', '\t', '\v', '\f', '\u0085', '\u2028', '\u2029'],
+      ...[
+        '\u00a0',
+        '\u2003',
+        '\u3000',
+        '\u200b',
+        '\u202e',
+        '\u200d',
+        '\ufe0f',
+        '\u2060',
+        '\u0007',
+        '\u{e0041}',
+      ],
+      ...['❤️', '👩‍🎨', '1️⃣', '\u0440', '\u05d0', '\u0301\u0301\u0301', "'", '"', '\\n', '.', '-'],
+    ];
+    let seed = 20261224;
+    const next = (limit: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    const text = (most: number) =>
+      Array.from({ length: 1 + next(most) }, () => pieces[next(pieces.length)]).join('');
+    // The case that was found: the number of tablets changed.
+    yield { title: 'Tomar 1\u00852 comprimidos', text: 'Tomar 1\u00852 comprimidos' };
+    for (let index = 0; index < count; index++) yield { title: text(12), text: text(40) };
+  }
+  const decode = (html: string) =>
+    html
+      .replace(/<span class="(hidden-mark|sr-only)">.*?<\/span>/g, '')
+      .replace(/<[^>]*>/g, '')
+      .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
+  /** What a browser draws, given how the style sheet treats white space in the title and in the text. */
+  function drawn({ html }: Page) {
+    const title = decode(/<h2 class="title"[^>]*>(.*?)<\/h2>/s.exec(html)?.[1] ?? '');
+    const body = decode(/<div class="text">(.*?)<\/div>/s.exec(html)?.[1] ?? '');
+    return {
+      title: title.replace(/[ \t\n\r\f]+/g, ' ').trim(),
+      body: body
+        .replace(/[ \t\r\f]*\n[ \t\r\f]*/g, '\n')
+        .replace(/[ \t\r\f]+/g, ' ')
+        .trim(),
+    };
+  }
+
+  it('for texts of every sort, with and without what is hidden', async () => {
+    const owner = await signedIn();
+    let approvals = 0;
+    for (const { title, text } of samples(150)) {
+      const id = await propose({ title, text, key: `amostra_${approvals}` });
+      let page = await owner.see(`/?p=${id}`);
+      if (page.text.includes('Ver sem as partes escondidas')) page = await owner.follow(page, 'Ver sem');
+      if (page.text.includes('Só dá para rejeitar')) continue;
+      const button = buttons(page)?.includes('approve') ? 'Aprovar' : '';
+      const seen = drawn(page);
+      await owner.press(page, button);
+      const saved = await stored(id);
+      expect({ status: saved?.status, title: saved?.title, body: saved?.body }).toEqual({
+        status: 'approved',
+        ...seen,
+      });
+      approvals++;
+    }
+    expect(approvals).toBeGreaterThan(100);
+  }, 60_000);
+
+  it('also when the text goes through the fields of the form', async () => {
+    const owner = await signedIn();
+    let approvals = 0;
+    for (const { title, text } of samples(60)) {
+      const id = await propose({ title: 'Aula', text: 'Texto', key: `amostra_${approvals}` });
+      const form = await owner.see(`/?p=${id}&edit=1`);
+      // What a browser does to a value: no line breaks in an input, and CRLF in a text area that is sent.
+      const sent = { title: title.replace(/[\r\n]/g, ''), body: text.replace(/\r\n?|\n/g, '\r\n') };
+      const page = await owner.press(form, 'Aprovar com', sent);
+      if (page.text.includes('Escreva um')) {
+        await owner.press(await owner.see(`/?p=${id}`), 'Rejeitar');
+        continue;
+      }
+      let seen = { title: cleanLine(sent.title), body: clean(sent.body) };
+      if (page.text.includes('Aprovar mesmo assim')) {
+        seen = drawn(page);
+        await owner.press(page, 'Aprovar mesmo');
+      }
+      expect(await stored(id)).toMatchObject({ status: 'approved', ...seen });
+      approvals++;
+    }
+    expect(approvals).toBeGreaterThan(40);
+  }, 60_000);
+});
+
+describe('the name of a subject', () => {
+  it('has only letters and numbers, and can be read', () => {
     expect(toKey('  Forno Principal! ')).toBe('forno_principal');
     expect(toKey('Decisão: ação & reação')).toBe('decisao_acao_reacao');
     expect(toKey('"><script>')).toBe('script');
     expect(toKey(`${'a'.repeat(79)} b`)).toBe('a'.repeat(79));
     expect(toKey('!?')).toBe('');
+    expect(fromKey('forno_principal_2')).toBe('Forno principal 2');
+    expect(toKey(fromKey('forno_principal_2'))).toBe('forno_principal_2');
+    expect(freeKey('forno', ['forno', 'forno_2', 'forno_a_gas'])).toBe('forno_3');
+    expect(freeKey('a'.repeat(80), [])).toBe(`${'a'.repeat(76)}_2`);
+  });
+});
+
+describe('the words that changed', () => {
+  const marked = (before: string, after: string) => compare(before, after)?.map(({ markup }) => markup);
+
+  it('are marked only when the texts are alike', () => {
+    expect(marked('Forno de 80 litros', 'Forno de 120 litros')).toEqual([
+      'Forno de <mark>80</mark> litros',
+      'Forno de <mark>120</mark> litros',
+    ]);
+    expect(marked('um dois três', 'um três')).toEqual(['um <mark>dois</mark> três', 'um três']);
+    expect(marked('igual', 'igual')).toEqual(['igual', 'igual']);
+    expect(compare('Forno a gás fica até junho', 'Peças grandes queimadas fora')).toBeNull();
+    // Too many pairs of words to compare.
+    const many = (word: string) => Array.from({ length: 900 }, (_, index) => word + index).join(' ');
+    expect(compare(many('a'), many('b'))).toBeNull();
+  });
+
+  it('keep the line breaks and every warning', () => {
+    expect(marked('a b\n\nc d', 'a b\n\nc e')?.[1]).toBe('a b\n\nc <mark>e</mark>');
+    expect(marked('a b c', 'a b \u0441')?.[1]).toContain('<mark><bdi class="foreign-mark">');
+    expect(marked('a b <i>', 'a b <u>')?.[1]).toBe('a b <mark>&#60;u&#62;</mark>');
   });
 });
 
@@ -565,7 +1211,7 @@ describe('when the database fails', () => {
       () => owner.see('/'),
     );
     expect(page.status).toBe(503);
-    expect(page.text).toContain('confira na lista antes de repetir');
+    expect(page.text).toContain('confira antes de repetir');
   });
 
   it('shows and logs no stored text from the error', async () => {
@@ -584,22 +1230,23 @@ describe('when the database fails', () => {
 
 it('logs decisions without their content', async () => {
   const owner = await signedIn();
-  await approved(owner, {
-    title: 'Sigilo',
-    text: 'O segredo é abacaxi.',
-    key: 'fruta_secreta',
-    quote: 'abacaxi',
-  });
+  const secret = { title: 'Sigilo', text: 'O segredo é abacaxi.', key: 'fruta_secreta', quote: 'abacaxi' };
+  await approved(owner, secret);
+  await owner.press(await owner.see('/today'), 'Desfazer');
   await owner.see('/facts?words=abacaxi');
-  expect(events('review_action')).toEqual([{ event: 'review_action', action: 'approve', result: 'done' }]);
+  expect(events('review_action')).toEqual([
+    { event: 'review_action', action: 'approve', result: 'done' },
+    { event: 'review_action', action: 'undo', result: 'done' },
+  ]);
   expect(logs.join()).not.toMatch(/abacaxi|sigilo|fruta_secreta/i);
 });
 
-it('clears what expired every day, and nothing else', async () => {
-  const owner = await signedIn();
+it('clears what expired every day, with the words of old decisions, and prepares what is missing', async () => {
+  const owner = await signedIn({ AI: BROKEN_AI });
+  await hideOthers(false);
   const ids = {
     pending: await propose(),
-    kept: await approved(owner, { key: 'canoagem' }),
+    kept: await approved(owner, { title: 'Natação', text: 'Natação às terças.', key: 'natacao' }),
     expired: await propose(),
     rejected: await propose(),
     recentlyRejected: await propose(),
@@ -610,14 +1257,22 @@ it('clears what expired every day, and nothing else', async () => {
   await asOwner('UPDATE brain.fact SET expires_at = now() WHERE id = ANY ($1)', [
     [ids.kept, ids.expired, ids.rejected],
   ]);
+  await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '1 day' WHERE fact_id = $1`, [
+    ids.kept,
+  ]);
   const count = () =>
     asOwner(
-      `SELECT (SELECT count(*)::int FROM brain.source) AS sources, (SELECT count(*)::int FROM brain.fact) AS facts`,
+      `SELECT (SELECT count(*)::int FROM brain.source) AS sources, (SELECT count(*)::int FROM brain.fact) AS facts,
+              (SELECT count(*)::int FROM brain.decision) AS decisions`,
     );
   const [before] = await count();
   await worker.scheduled({} as ScheduledController, reviewEnv);
   const [after] = await count();
-  expect(after).toEqual({ sources: Number(before?.sources) - 2, facts: Number(before?.facts) - 2 });
+  expect(after).toEqual({
+    sources: Number(before?.sources) - 2,
+    facts: Number(before?.facts) - 2,
+    decisions: 0,
+  });
   expect(await Promise.all(Object.values(ids).map(async (id) => (await stored(id))?.status))).toEqual([
     'proposed',
     'approved',
@@ -625,5 +1280,6 @@ it('clears what expired every day, and nothing else', async () => {
     undefined,
     'rejected',
   ]);
-  expect(events('review_cleared')).toEqual([{ event: 'review_cleared', facts: 2, sources: 2 }]);
+  expect(events('review_cleared')).toMatchObject([{ facts: 2, sources: 2 }]);
+  expect(await search('esporte na piscina')).toContain('Natação');
 });

@@ -29,7 +29,9 @@
     "build": "wrangler deploy --dry-run --outdir dist && wrangler deploy -c wrangler.review.jsonc --dry-run --outdir dist/review",
     "deploy": "wrangler deploy",
     "deploy:review": "wrangler deploy -c wrangler.review.jsonc",
-    "secret:review": "wrangler secret put -c wrangler.review.jsonc"
+    "secret:review": "wrangler secret put -c wrangler.review.jsonc",
+    "secret:server:database": "wrangler secret bulk .env.brain_mcp.production",
+    "secret:review:database": "wrangler secret bulk .env.brain_review.production -c wrangler.review.jsonc"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.5.0",

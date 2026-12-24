@@ -5,7 +5,7 @@ export class Html {
   constructor(readonly markup: string) {}
 }
 
-type Value = Html | string | number | null | undefined | false | readonly Value[];
+export type Value = Html | string | number | null | undefined | false | readonly Value[];
 
 /** Builds markup from a template. Every value is escaped, unless it came from this same function. */
 export function html(parts: TemplateStringsArray, ...values: Value[]): Html {

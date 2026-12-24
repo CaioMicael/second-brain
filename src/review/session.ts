@@ -16,6 +16,8 @@ export interface Session {
   githubUserId: string;
   /** Goes in every form. A page of another site cannot read it. */
   formToken: string;
+  /** When it started. */
+  since: Date;
 }
 
 /** Where to go to sign in with GitHub, and the cookie that ties the answer to this browser. */
@@ -50,14 +52,15 @@ export async function finishSignIn(config: Config, request: Request): Promise<Si
   }).catch(() => null);
   if (!githubUserId) return { reason: 'github_error' };
   if (githubUserId !== config.allowedUserId) return { reason: 'account_not_allowed' };
-  const session: Session = { githubUserId, formToken: crypto.randomUUID() };
+  const session: Omit<Session, 'since'> = { githubUserId, formToken: crypto.randomUUID() };
   return { cookie: await seal(config, SESSION_COOKIE, session, SESSION_SECONDS, 'Strict') };
 }
 
 /** Null unless this browser signed in less than an hour ago, with the account that is allowed right now. */
 export async function readSession(config: Config, request: Request): Promise<Session | null> {
-  const session = await unseal<Session>(config, SESSION_COOKIE, request);
-  return session?.githubUserId === config.allowedUserId ? session : null;
+  const session = await unseal<Omit<Session, 'since'>>(config, SESSION_COOKIE, request);
+  if (session?.githubUserId !== config.allowedUserId) return null;
+  return { ...session, since: new Date(session.expires - SESSION_SECONDS * 1000) };
 }
 
 const attributes = 'Path=/; Secure; HttpOnly';
@@ -76,7 +79,11 @@ async function seal(config: Config, name: string, data: object, seconds: number,
   return `${name}=${value}; ${attributes}; SameSite=${sameSite}; Max-Age=${seconds}`;
 }
 
-async function unseal<Data>(config: Config, name: string, request: Request): Promise<Data | null> {
+async function unseal<Data>(
+  config: Config,
+  name: string,
+  request: Request,
+): Promise<(Data & { expires: number }) | null> {
   const cookies = (request.headers.get('cookie') ?? '').split('; ');
   const value = cookies.find((cookie) => cookie.startsWith(`${name}=`))?.slice(name.length + 1);
   const [content, signature] = value?.split('.') ?? [];
@@ -85,8 +92,8 @@ async function unseal<Data>(config: Config, name: string, request: Request): Pro
     const signed = Uint8Array.from(atob(signature), (char) => char.charCodeAt(0));
     const valid = await crypto.subtle.verify('HMAC', await signingKey(config), signed, bytes(content));
     if (!valid) return null;
-    const { expires, ...data } = JSON.parse(atob(content));
-    return expires > Date.now() ? data : null;
+    const data = JSON.parse(atob(content));
+    return data.expires > Date.now() ? data : null;
   } catch {
     return null; // Not base64: someone made it up.
   }

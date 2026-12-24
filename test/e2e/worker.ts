@@ -48,7 +48,7 @@ export default {
     }
     // Each one gets its own database address and not the other's, as when deployed.
     return url.hostname === '127.0.0.1'
-      ? review.fetch(request, { ...shared, REVIEW_DATABASE_URL })
+      ? review.fetch(request, { ...shared, REVIEW_DATABASE_URL }, ctx)
       : mcp.fetch(request, { ...shared, MCP_DATABASE_URL }, ctx);
   },
 } satisfies ExportedHandler<Env & ReviewEnv & LocalDatabase>;

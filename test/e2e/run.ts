@@ -205,33 +205,35 @@ async function neonBackend(): Promise<Backend> {
 const PROPOSAL = {
   title: 'Teste e2e',
   text: 'Uma proposta fictícia sobre um zepelim.',
+  key: 'zepelim',
+  kind: 'decision',
   quote: 'anota o zepelim',
 };
 
-/** Signs in to the review page and approves a proposal with this key, replacing the fact that has it. */
-async function approveProposal(origin: string, id: string, key: string): Promise<void> {
+/** Signs in to the review page. The result presses buttons there: the one with this value, in the form for this address. */
+async function openReview(origin: string) {
   const open = newBrowser();
   assert.equal((await open(`${origin}/`)).status, 401);
   assert.equal((await passGitHub(open, origin, await open(`${origin}/login`))).status, 200);
-  assert.match(await (await open(`${origin}/`)).text(), new RegExp(`href="/proposals/${id}"`));
-
-  const address = `${origin}/proposals/${id}`;
-  const decide = async (action: string, page: string) => {
-    const form = new URLSearchParams({
-      action,
-      title: PROPOSAL.title,
-      body: PROPOSAL.text,
-      kind: 'decision',
-      key,
-    });
-    for (const [, name = '', value = ''] of page.matchAll(/name="(token|seen|replaces)" value="([^"]+)"/g)) {
+  const see = async (path: string) => {
+    const response = await open(origin + path);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  /** Returns the page that comes after the redirect. */
+  const press = async (page: string, address: string, action = '') => {
+    const inside = page.split(`action="${address}"`)[1]?.split('</form>')[0] ?? '';
+    const form = new URLSearchParams({ action });
+    for (const [, name = '', value = ''] of inside.matchAll(
+      /type="hidden" name="([^"]+)" value="([^"]*)"/g,
+    )) {
       form.append(name, value);
     }
-    return open(address, form);
+    const response = await open(origin + address, form);
+    assert.equal(response.status, 303);
+    return see(response.headers.get('location') ?? '');
   };
-  let decided = await decide('approve', await (await open(address)).text());
-  if (decided.status === 409) decided = await decide('replace', await decided.text());
-  assert.equal(decided.status, 303);
+  return { see, press };
 }
 
 async function scenario(origin: string, mode: 'legacy' | { pin: string }, backend: Backend): Promise<void> {
@@ -288,17 +290,30 @@ async function scenario(origin: string, mode: 'legacy' | { pin: string }, backen
   assert(!waiting.results.some((result) => result.id === id));
   assert((await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
 
-  await approveProposal(origin.replace('localhost', '127.0.0.1'), id, 'zepelim');
+  const review = await openReview(origin.replace('localhost', '127.0.0.1'));
+  /** Alone, or in the place of the fact that has the subject. */
+  const approveIt = async () => {
+    const page = await review.see(`/?p=${id}`);
+    return review.press(page, `/proposals/${id}`, page.includes('value="replace"') ? 'replace' : 'approve');
+  };
+  const done = await approveIt();
+  await review.press(done, '/undo');
+  assert(!(await search(['zepelim'])).results.some((result) => result.id === id));
+  await approveIt();
   const approved = await search(['zepelim']);
   // Only one: in the second round it replaced the first.
   assert.deepEqual(
     approved.results.filter(({ key }) => key === 'zepelim').map((result) => result.id),
     [id],
   );
-  assert.deepEqual(
-    await backend.asOwner(`SELECT embedding_model FROM brain.passage WHERE fact_id = '${id}'`),
-    [{ embedding_model: '@cf/baai/bge-m3' }],
-  );
+  // The page answers before the embedding is ready.
+  const model = `SELECT embedding_model FROM brain.passage WHERE fact_id = '${id}'`;
+  let [passage] = await backend.asOwner(model);
+  for (let attempt = 0; attempt < 20 && !passage?.embedding_model; attempt++) {
+    await new Promise((done) => setTimeout(done, 250));
+    [passage] = await backend.asOwner(model);
+  }
+  assert.deepEqual(passage, { embedding_model: '@cf/baai/bge-m3' });
   assert(!(await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
   console.log(`ok  protocol ${client.getNegotiatedProtocolVersion()}`);
   await client.close();

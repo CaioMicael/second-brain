@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReviewEnv } from '../src/config';
+import { STYLE_ADDRESS } from '../src/review/pages/style';
 import { DATABASE_HOST, databaseUrl } from './support/database-url';
 import { events, github, logs, ORIGIN } from './support/harness';
 import {
@@ -15,8 +16,11 @@ import {
 import { OWNER_ID } from './support/secrets';
 
 const NOBODY = '00000000-0000-4000-8000-000000000000';
-const PAGES = ['/', '/facts', '/facts?old=1', `/proposals/${NOBODY}`, `/facts/${NOBODY}`, '/anything'];
-const FORMS = ['/reject', '/embed', '/logout', `/proposals/${NOBODY}`, `/facts/${NOBODY}`];
+const PAGES = [
+  ...['/', `/?p=${NOBODY}`, '/all', '/all?pick=1', '/today', '/stop', '/reject?all=1'],
+  ...['/facts', '/facts?old=1', `/facts/${NOBODY}`, `/proposals/${NOBODY}`, '/anything'],
+];
+const FORMS = ['/reject', '/undo', '/embed', '/logout', `/proposals/${NOBODY}`, `/facts/${NOBODY}`];
 
 /** Hosts that the Worker called. */
 const called = () =>
@@ -59,7 +63,7 @@ describe('who gets in', () => {
   it.each(PAGES)('nobody without a session, at %s', async (path) => {
     const page = await read(await callReview(REVIEW + path));
     expect(page.status).toBe(401);
-    expect(page.links).toEqual(['/style.css', '/login']);
+    expect(page.links.filter((link) => !link.startsWith('#'))).toEqual([STYLE_ADDRESS, '/login']);
     expect(called()).not.toContain(DATABASE_HOST);
   });
 
@@ -70,7 +74,7 @@ describe('who gets in', () => {
       body: new URLSearchParams({ token: 'undefined' }),
     });
     expect(response.status).toBe(401);
-    expect(await response.text()).toContain('nada foi gravado');
+    expect(await response.text()).toContain('Nada foi gravado');
     expect(called()).not.toContain(DATABASE_HOST);
   });
 
@@ -108,6 +112,7 @@ describe('who gets in', () => {
     const owner = await signedIn();
     const page = await owner.press(await owner.see('/'), 'Sair');
     expect(page.status).toBe(401);
+    expect(page.text).toContain('Você saiu.');
   });
 });
 
@@ -210,6 +215,13 @@ describe('signing in', () => {
   });
 });
 
+/** The form that decides about this proposal. */
+async function formOf(owner: Owner, id: string) {
+  const form = (await owner.see(`/?p=${id}`)).forms.find(({ action }) => action === `/proposals/${id}`);
+  if (!form) throw new Error('The proposal is not on the page');
+  return form;
+}
+
 describe('requests from elsewhere', () => {
   it.each<[string, Record<string, string>]>([
     ['another site', { origin: 'https://evil.example' }],
@@ -220,11 +232,12 @@ describe('requests from elsewhere', () => {
   ])('are refused when they come from %s, even with the right token', async (_, headers) => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const { forms } = await owner.see(`/proposals/${id}`);
-    const { action, fields } = forms.at(-1) ?? { action: '', fields: [] };
+    const { action, fields } = await formOf(owner, id);
     const response = await owner.post(action, [...fields, ['action', 'approve']], headers);
     expect(response.status).toBe(403);
     expect(await stored(id)).toMatchObject({ status: 'proposed' });
+    // The same form works from the page itself.
+    expect((await owner.post(action, [...fields, ['action', 'approve']])).status).toBe(303);
     expect(events('review_denied')).toMatchObject([{ reason: 'origin' }]);
   });
 
@@ -235,7 +248,7 @@ describe('requests from elsewhere', () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
     const other = await (await signedIn()).see('/');
-    const { fields } = (await owner.see(`/proposals/${id}`)).forms.at(-1) ?? { fields: [] };
+    const { fields } = await formOf(owner, id);
     const kept = fields.filter(([name]) => name !== 'token');
     const stolen = other.forms[0]?.fields.find(([name]) => name === 'token')?.[1] ?? '';
     expect(stolen).toMatch(/^[0-9a-f-]{36}$/);
@@ -248,9 +261,8 @@ describe('requests from elsewhere', () => {
   it('cannot decide with a link: GET never changes anything', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });
-    const page = await owner.see(`/proposals/${id}`);
-    const query = new URLSearchParams([...(page.forms.at(-1)?.fields ?? []), ['action', 'approve']]);
-    for (const path of [`/proposals/${id}`, `/facts/${id}`, '/', '/reject', '/embed', '/logout']) {
+    const query = new URLSearchParams([...(await formOf(owner, id)).fields, ['action', 'approve']]);
+    for (const path of [`/proposals/${id}`, `/facts/${id}`, '/', '/reject', '/undo', '/embed', '/logout']) {
       const response = await owner.open(`${REVIEW}${path}?${query}`);
       expect(response.headers.getSetCookie()).toEqual([]);
     }
@@ -293,10 +305,11 @@ describe('every response', () => {
     }
   });
 
-  it('may keep only the style sheet, which has no data', async () => {
-    const response = await callReview(`${REVIEW}/style.css`);
+  it('may keep only the style sheet, which has no data and gets another address when it changes', async () => {
+    const response = await callReview(REVIEW + STYLE_ADDRESS);
     expect(response.headers.get('content-type')).toBe('text/css');
-    expect(response.headers.get('cache-control')).toBe('max-age=300');
+    expect(response.headers.get('cache-control')).toBe('max-age=31536000, immutable');
+    expect(STYLE_ADDRESS).toMatch(/^\/style\.css\?v=\w+$/);
   });
 
   it('never redirects to an address that came in the request', async () => {
@@ -306,6 +319,12 @@ describe('every response', () => {
       expect(response.headers.has('location')).toBe(false);
       expect(await response.text()).not.toContain('evil');
     }
+    // Nor in a form.
+    const id = await propose({ key: 'canoagem' });
+    const { action, fields } = await formOf(owner, id);
+    const evil: [string, string][] = ['next', 'later', 'from'].map((name) => [name, '//evil.example/?x=y&z']);
+    const response = await owner.post(action, [...evil, ...fields, ['action', 'reject']]);
+    expect(response.headers.get('location')).toBe(`/?done=${id}`);
   });
 
   it('logs no token, code or address', async () => {

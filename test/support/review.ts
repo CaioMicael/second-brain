@@ -1,4 +1,5 @@
 // Plays the owner in a browser that is on the review page.
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import type { ReviewEnv } from '../../src/config';
 import { openDatabase } from '../../src/database';
 import { type Proposal, proposeMemory } from '../../src/memory';
@@ -11,12 +12,19 @@ import { OWNER_ID, REVIEW_SECRETS } from './secrets';
 export const REVIEW = 'https://brain-review.example.com';
 export const reviewEnv: ReviewEnv = { ...REVIEW_SECRETS, AI: fakeAi as unknown as Ai };
 
-export const callReview = async (url: string, init?: RequestInit, overrides: Partial<ReviewEnv> = {}) =>
-  worker.fetch(new Request(url, init) as Parameters<typeof worker.fetch>[0], { ...reviewEnv, ...overrides });
+export async function callReview(url: string, init?: RequestInit, overrides: Partial<ReviewEnv> = {}) {
+  const context = createExecutionContext();
+  const request = new Request(url, init) as Parameters<typeof worker.fetch>[0];
+  const response = await worker.fetch(request, { ...reviewEnv, ...overrides }, context);
+  await waitOnExecutionContext(context);
+  return response;
+}
 
 interface Form {
+  method: string;
   action: string;
   fields: [name: string, value: string][];
+  /** The ones that can be seen. */
   buttons: { label: string; name: string; value: string }[];
 }
 
@@ -30,6 +38,9 @@ export interface Page {
   text: string;
   html: string;
 }
+
+/** The other tags separate words, as they do on the screen. */
+const INLINE = ['mark', 'bdi', 'span', 'b', 'em'];
 
 const decode = (value: string) =>
   value.replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(Number(code)));
@@ -45,31 +56,25 @@ export async function read(response: Response): Promise<Page> {
     .on('*', {
       element(element) {
         page.tags.push(element.tagName);
+        if (!INLINE.includes(element.tagName)) page.text += ' ';
         for (const name of ['href', 'src'])
           if (element.hasAttribute(name)) page.links.push(attribute(element, name));
       },
     })
     .on('form', {
       element(element) {
-        page.forms.push({ action: attribute(element, 'action'), fields: [], buttons: [] });
+        const method = attribute(element, 'method');
+        page.forms.push({ method, action: attribute(element, 'action'), fields: [], buttons: [] });
       },
     })
     .on('form input', {
       element(element) {
-        if (element.getAttribute('type') === 'checkbox' && !element.hasAttribute('checked')) return;
+        const isChoice = ['checkbox', 'radio'].includes(attribute(element, 'type'));
+        if (isChoice && !element.hasAttribute('checked')) return;
         form().fields.push([attribute(element, 'name'), attribute(element, 'value')]);
       },
     })
-    .on('form select', {
-      element(element) {
-        form().fields.push([attribute(element, 'name'), '']);
-      },
-    })
-    .on('form option[selected]', {
-      element(element) {
-        (form().fields.at(-1) as [string, string])[1] = attribute(element, 'value');
-      },
-    })
+
     .on('form textarea', {
       element(element) {
         form().fields.push([attribute(element, 'name'), '']);
@@ -82,10 +87,10 @@ export async function read(response: Response): Promise<Page> {
     .on('form button', {
       element(element) {
         button = { label: '', name: attribute(element, 'name'), value: attribute(element, 'value') };
-        form().buttons.push(button);
+        if (!element.hasAttribute('aria-hidden')) form().buttons.push(button);
       },
       text({ text }) {
-        if (button) button.label += text;
+        if (button) button.label += decode(text);
       },
     })
     .onDocument({
@@ -96,6 +101,8 @@ export async function read(response: Response): Promise<Page> {
     .transform(new Response(html))
     .text();
   page.text = page.text.replace(/\s+/g, ' ');
+  for (const { buttons } of page.forms)
+    for (const candidate of buttons) candidate.label = candidate.label.trim();
   return page;
 }
 
@@ -122,16 +129,35 @@ export class Owner extends Browser {
     return this.open(REVIEW + path, { method: 'POST', body: new URLSearchParams(fields), headers });
   }
 
-  /** Presses a button of a page, after typing in some fields. Follows the redirect, like a browser. */
-  async press(page: Page, label: string, typed: Record<string, string> = {}): Promise<Page> {
-    const form = page.forms.find(({ buttons }) => buttons.some((button) => button.label === label));
-    const button = form?.buttons.find((candidate) => candidate.label === label);
+  /** Presses the button that begins like this, after filling in some fields. Does not follow the redirect. */
+  click(page: Page, label: string, typed: Record<string, string> = {}): Promise<Response> {
+    const starts = ({ label: own }: { label: string }) => own.startsWith(label);
+    const form = page.forms.find(({ buttons }) => buttons.some(starts));
+    const button = form?.buttons.find(starts);
     if (!form || !button) throw new Error(`There is no button "${label}" in: ${page.text}`);
-    const fields = form.fields.map(([name, value]): [string, string] => [name, typed[name] ?? value]);
+    const fields = form.fields.filter(([name]) => !(name in typed));
+    fields.push(...Object.entries(typed));
     if (button.name) fields.push([button.name, button.value]);
-    const response = await this.post(form.action, fields);
+    if (form.method === 'get') return this.open(`${REVIEW}${form.action}?${new URLSearchParams(fields)}`);
+    return this.post(form.action, fields);
+  }
+
+  /** The same, and goes where the answer says, like a browser. */
+  async press(page: Page, label: string, typed: Record<string, string> = {}): Promise<Page> {
+    const response = await this.click(page, label, typed);
     const location = response.headers.get('location');
     return location ? this.see(location) : read(response);
+  }
+
+  /** Follows the link that has this text. */
+  follow(page: Page, text: string): Promise<Page> {
+    const link = [...page.html.matchAll(/<a [^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs)].find(([, , inside]) =>
+      decode(inside?.replace(/<[^>]*>/g, '') ?? '')
+        .trim()
+        .startsWith(text),
+    );
+    if (!link) throw new Error(`There is no link "${text}" in: ${page.text}`);
+    return this.see(decode(link[1] ?? ''));
   }
 }
 
@@ -153,6 +179,14 @@ export async function propose(proposal: Partial<Proposal> = {}): Promise<string>
   );
   return id;
 }
+
+/** The fictional data has a proposal of its own. Out of the way, or back where it was. */
+export const hideOthers = (hidden: boolean) =>
+  asOwner(
+    `UPDATE brain.fact SET expires_at = now() + make_interval(days => $1)
+     WHERE status = 'proposed' AND source_id IN (SELECT id FROM brain.source WHERE kind = 'note')`,
+    [hidden ? -1 : 30],
+  );
 
 export const removeProposals = async () => {
   const mine = `(SELECT id FROM brain.source WHERE title = 'conversa (${CLIENT})')`;
