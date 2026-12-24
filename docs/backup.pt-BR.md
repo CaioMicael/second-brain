@@ -260,16 +260,22 @@ disco, então apague depois.
 ## Apagar um fato já
 
 Tirar de uso na página não apaga. E, quando você corta algo de uma proposta antes de aprovar, o texto original ainda fica
-no banco por um ou dois dias, para dar para desfazer. Para apagar mesmo:
+no banco por um ou dois dias, para dar para desfazer. A frase citada fica sempre, e não muda quando você edita. Para apagar
+mesmo:
 
-1. No painel do Neon, no branch `production`, abra o **SQL Editor** e ache o ID:
+1. No painel do Neon, no branch `production`, abra o **SQL Editor** e ache o ID. Este comando procura no texto de hoje, no
+   que tinha sido proposto e nas frases citadas:
 
    ```sql
-   SELECT id, status, title FROM brain.fact WHERE title ILIKE '%palavra%' OR body ILIKE '%palavra%';
+   SELECT fact.id, fact.status, fact.title
+   FROM brain.fact JOIN brain.source ON source.id = source_id LEFT JOIN brain.decision ON decision.fact_id = fact.id
+   WHERE concat_ws(' ', fact.key, fact.title, fact.body, source.title, source.excerpt,
+                   decision.key, decision.title, decision.body) ILIKE '%palavra%';
    ```
 
-2. Apague o fato, as buscas que o encontraram e as fontes que ficaram sem uso. O texto que tinha sido proposto vai junto.
-   Troque `ID` nos dois lugares:
+   A palavra pode aparecer só no que foi cortado. Por isso o título que vem na resposta pode não ter nada a ver com ela.
+2. Apague o fato, as buscas que o encontraram e as fontes que ficaram sem uso. O texto que tinha sido proposto e a frase
+   citada vão junto. Troque `ID` nos dois lugares e repita para cada ID da lista:
 
    ```sql
    BEGIN;
@@ -280,6 +286,7 @@ no banco por um ou dois dias, para dar para desfazer. Para apagar mesmo:
    COMMIT;
    ```
 
+   Rode de novo o comando do passo 1. Agora ele não pode achar nada.
 3. Anote o ID, **sem o texto**, na sua lista de apagados. Se um dia restaurar uma cópia antiga, repita o passo 2.
 4. **As cópias ainda têm o fato por até 90 dias**, cifrado. Se não quiser esperar:
    1. No GitHub, clique em **Run workflow** e espere ficar verde.

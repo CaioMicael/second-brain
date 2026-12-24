@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { removeTestRows } from '../../db/seed.ts';
 import { DatabaseError, type Query } from '../../src/database.ts';
@@ -501,6 +503,47 @@ it('clears what expired with its conversation, and leaves one that is still evid
     'owner',
     `DELETE FROM brain.evidence USING brain.source WHERE source.id = source_id AND source.title = 'conversa (test)'`,
   );
+});
+
+// The owner copies these commands into the SQL editor to make something disappear for good.
+describe('the guide for deleting a fact', () => {
+  const guide = readFileSync(join(import.meta.dirname, '../../docs/backup.pt-BR.md'), 'utf8');
+  const [find = '', remove = ''] = [
+    ...(guide.split('\n## Apagar um fato já')[1] ?? '').matchAll(/```sql\n(.*?)```/gs),
+  ].map(([, sql]) => sql ?? '');
+  const found = async (word: string) =>
+    (await db.as('owner', find.replaceAll('palavra', word))).map(({ id }) => id);
+
+  it('finds a word wherever the page may have left it, and leaves nothing behind', async () => {
+    const proposal = {
+      title: 'Poda da glicínia',
+      text: 'É no dia 10. O cofre abre com zimbro.',
+      key: 'poda_anual',
+    };
+    const cut = { key: 'poda_anual', kind: 'decision', title: 'Poda da glicínia', body: 'É no dia 10.' };
+    const { id } = await proposeMemory(
+      queryAs('brain_mcp'),
+      { ...proposal, quote: 'guarda na pérgola' },
+      'test',
+    );
+    await approve(review, await seen(id), cut, []);
+    // In the text that was cut, in the quote, in the title, in the text and in the key.
+    for (const word of ['zimbro', 'PÉRGOLA', 'glicínia', 'é no dia 10', 'poda_anual'])
+      expect(await found(word), word).toEqual([id]);
+    expect(await found('nada disso')).toEqual([]);
+
+    const statements = remove
+      .replaceAll("'ID'", `'${id}'`)
+      .split(';')
+      .map((statement) => statement.trim())
+      .filter((statement) => statement && !['BEGIN', 'COMMIT'].includes(statement));
+    expect(statements).toHaveLength(3);
+    await db.as('owner', ...statements);
+    expect(await found('zimbro')).toEqual([]);
+    const left = `SELECT (SELECT count(*)::int FROM brain.decision WHERE body LIKE '%zimbro%') AS decisions,
+                         (SELECT count(*)::int FROM brain.source WHERE excerpt LIKE '%pérgola%') AS sources`;
+    expect(await db.as('owner', left)).toEqual([{ decisions: 0, sources: 0 }]);
+  });
 });
 
 it('reads the queue with the oldest first, what is in use about each subject, and the last decision', async () => {
