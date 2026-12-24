@@ -39,11 +39,12 @@ There is deliberately no tool to approve a proposal: if the model could approve,
 database makes sure of it. The MCP Worker logs in with a role that has no permission to approve, change or delete a
 fact, so a bug in the code cannot do it either.
 
-The **review page** is another Worker, with its own address, GitHub app and database role. It shows one proposal at a time,
-with two big buttons, and a decision can be undone for a day. When there is already a fact about the same subject, it shows
-both, with the words that changed: replace one with the other, keep both, or reject. When part of the text is hidden or uses
-look-alike letters of another alphabet, it says so and the main button becomes the one that rejects. Several proposals can
-be rejected at once, but never approved. Approved facts can be corrected, taken out of use and brought back.
+The **review page** is another Worker, with its own address, GitHub app and database role. It shows one proposal at a
+time, with two big buttons, and a decision can be undone for a day. When there is already a fact about the same subject,
+it shows both, with the words that changed: replace one with the other, keep both, or reject. When part of the text is
+hidden or uses look-alike letters or signs, it says so and the main button becomes the one that rejects. Several
+proposals can be rejected at once, but never approved. Approved facts can be corrected, taken out of use and brought
+back.
 
 The **backup** runs every day from a private repository, with the program in `backup/`. It copies the database with
 `pg_dump`, restores the copy in memory and compares every table with the original. Only then it encrypts the copy with
@@ -120,10 +121,11 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md), a
   restricted one, approve a proposal that expired or delete anything that was approved. `brain_backup` reads everything and changes nothing. Row level
   security, column privileges and constraints enforce it. [The tests](test/db/access.test.ts) try to get around them, and
   [another script](test/db/mutations.ts) removes them one by one to see whether a test notices.
-- **What the owner sees is what gets stored.** The text of a proposal may come from a tricked model. The review page shows
-  it as text, never as markup or links, and marks what does not show, what reorders the text and the letters of other
-  alphabets. A text with hidden parts can only be approved after the owner sees it without them. A form does not carry the
-  text, only the version that was on the screen: if the proposal, or the fact it replaces, is not that one anymore, nothing
+- **What the owner sees is what gets stored.** The text of a proposal may come from a tricked model. The review page
+  shows it as text, never as markup or links, and marks what does not show, what reorders the text, the letters of other
+  alphabets and the ones that do not belong in an address. The subject, which Claude gets too, is always in sight. A
+  text with hidden parts can only be approved after the owner sees it without them. A form does not carry the text, only
+  the version that was on the screen: if the proposal, or the fact it replaces, is not that one anymore, nothing
   happens. [A test](test/review.test.ts) draws many odd texts and compares the screen with what was stored.
 - **Requests to the review page.** No scripts at all. A decision needs a POST from the page's own origin, the session's
   form token and a `SameSite=Strict` cookie. The session lasts an hour, and the page cannot be framed or cached.
@@ -156,7 +158,8 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md), a
   to check.
 - **A session of the review page cannot be ended from the server** before its hour is over, except by changing the GitHub
   secret or the allowed ID, which ends all of them. Signing out deletes the cookie.
-- **A correction does not keep the earlier text**, so it cannot be undone. A replacement does.
+- **A correction does not keep the earlier text**, so it cannot be undone, and neither can the approval from then on. A
+  replacement keeps it.
 - **Undoing works for a day**, and only until the proposal expires. Later, a rejected proposal stays in the database until
   the day it would have expired, but the page does not show it.
 - **What the owner takes out of a proposal stays in the database for a day or two**, so that the decision can be undone,

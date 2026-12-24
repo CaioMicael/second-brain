@@ -20,6 +20,8 @@ Rules kept by the database itself:
 
 - At most one approved fact per key on any given day (an exclusion constraint over the validity period).
 - An approved fact has a key, a kind, an approval date and a source.
+- The key of a fact only names its subject: up to 5 words and 40 characters. Claude gets it with the fact, and 80 characters
+  had room for an order.
 - A source that backs a restricted fact, as its origin or as evidence, becomes restricted too. Without that, its text
   would come out through any other fact with the same source. It can only be opened up again after the fact is.
 - A fact that is out of use has the date when that happened, and the fact that replaced it, if one did.
@@ -41,15 +43,16 @@ What `brain_review` may do to a fact is in one function, `brain.check_change()`:
 | From | To | When |
 |---|---|---|
 | proposed | approved or rejected | Until it expires |
-| approved or rejected | proposed again, with the words that were proposed | For a day after the decision, and until it expires |
-| approved | approved, corrected | Always |
+| approved or rejected | proposed again, with the words that were proposed | For a day after the decision, and until it expires, if nobody corrected it |
+| approved | approved, corrected | Always. It ends the undoing |
 | approved | out of use | Always |
 | out of use | approved | Always, if no other fact has the key |
 
 Nothing else: what was rejected can only go back to the queue, and **a fact that was approved is never rejected, and never
 deleted**. It could only stop being a fact on the day it was approved, by an undoing that puts it back in the queue. The
 role cannot stretch that day either: a decision can only be written about a proposal that still waits, with the same words,
-and its date is not in the hands of the role.
+and its date is not in the hands of the role. The time limits follow the clock, and not the moment when the transaction
+began, so one that stays open gains nothing.
 
 The policies and the privileges also refuse to give a proposal more time, and to change where a fact came from, what it
 rests on, how sensitive it is or when it holds.
@@ -60,8 +63,8 @@ also grants too much on purpose and checks that row level security still holds.
 [test/db/review.test.ts](../test/db/review.test.ts) does the same with the decisions of the review page.
 
 [test/db/mutations.ts](../test/db/mutations.ts) checks those tests. It removes one protection at a time (a policy, one
-condition of a policy, a privilege, a trigger, a constraint) and expects some test to fail. On 2026-12-24 all 343 were noticed,
-161 of them by the exact list of privileges alone.
+condition of a policy, a privilege, a trigger, a constraint) and expects some test to fail. On 2026-12-24 all 349 were noticed,
+164 of them by the exact list of privileges alone.
 
 ## The review page
 
@@ -82,11 +85,13 @@ that.
 
 **No scripts.** Everything works with links and forms: the menu is a `popover`, the count of marked proposals is a CSS
 counter, the card that leaves is a view transition, and the buttons of the next proposal wait 0.4 s before they answer, in
-case of a double tap. A second tap on the same button is not an error either: it finds the decision already made.
+case of a double tap. A second tap on the same button is not an error either: it finds the decision already made. It only
+counts as a second tap when what is stored is what that form would store. An edit in another tab gets an error instead.
 
-**Undoing.** One statement puts the proposal back as it was and brings back the facts it had replaced, or does nothing. It
-names the versions like any other decision. It fails, and says why, when the fact changed later, a day has passed or another
-fact has the subject by now.
+**Undoing.** One statement puts the proposal back as it was and brings back what it had replaced last, or does nothing. It
+names the versions like any other decision. It works for 24 hours, also after midnight. It is not offered for a fact that was
+corrected, because the correction would be lost, nor for one that is out of use. When it fails, because of that, of the time
+or of another fact that has the subject by now, the page says why.
 
 **What it does against each attack.** Every defense in the table has a test that fails without it:
 
@@ -94,8 +99,11 @@ fact has the subject by now.
 |---|---|
 | Markup, scripts or links in a proposal | Every value is escaped by the template itself, nothing becomes a link, and the content security policy allows no scripts |
 | Characters that hide or reorder text | Shown with a mark. The only button is the one that rejects, until the owner asks to see the text without them, which is what would be stored. If they are in the quote, which nobody can edit, the proposal can only be rejected |
+| An order in the subject, which Claude gets too | Always in sight on the card and in the form, and short |
 | Letters of other alphabets that look like ours, or that change the order of the numbers around them | Shown with another mark and another warning. Accents, symbols and emoji have none |
-| A screen that shows one thing and stores another | The form has no text, only the version. The server reads that version again and stores what the page shows. Many odd texts are drawn and compared with what was stored |
+| An address with a letter or a sign that imitates another ("nubạnk.com.br") | The same mark and warning, for anything outside ASCII in what looks like a site or an e-mail. Names like "Nguyễn", file names and a missing space ("reunião.Depois") have none |
+| A screen that shows one thing and stores another | The form has no text, only the version. The server reads that version again and stores what the page shows. Many odd texts, quotes included, are drawn and compared with what was stored |
+| A quote that shows one thing and says another to Claude | Stored the way the page shows it. If it is not, it can only be rejected |
 | Text pushed out of sight | Blank lines and spaces are evened out, the whole text comes before the buttons, it stays inside its box, and a very long one is announced |
 | A quote or a title that imitates the page | The quote has a shape of its own, without quotation marks to close. What the page says is always outside the card |
 | A quote that the owner never said | Cannot be detected. The page says who wrote it |
@@ -107,14 +115,19 @@ fact has the subject by now.
 | A cookie made up, or a login cookie used as a session | Signed, with the time when it ends. A session names the account, which a login cookie does not have |
 | A redirect to another site | No address is ever taken from the request |
 | A copy of the page left behind | `no-store` |
-| A proposal that changed, was decided or expired after the page was opened | The decision names the version of the row that was on the screen, and does nothing with another one |
+| A proposal that changed, was decided or expired after the page was opened | The decision names the version of the row that was on the screen, does nothing with another one, and says so |
 | A fact approved or corrected in the meantime with the same key | The replacement names its version too. Approving one and retiring the other are one statement: both or neither |
 
 **A subject that belongs to a restricted fact.** The page cannot see that fact, but the database does not let two facts have
 the same key. It says so and suggests another name.
 
 **When Workers AI fails**, the approval counts. The page answers before the embedding is made, so it never waits for that.
-The fact is found by its words meanwhile, the memory page says how many are like this, and the daily run tries again.
+The fact is found by its words meanwhile, the memory page says how many are like this, and the daily run tries again, with 20
+at a time. If they fail together, it goes one by one, so a text that the model refuses does not hold the others back. When the
+quota is gone or there is no answer, it stops at once.
+
+**Known limit: almost the same subject.** `forno_principal_atelie` next to `forno_principal` gives no warning. The subject is
+in sight, so the owner may notice. Comparing meanings is for the stage about contradictions.
 
 **Clearing.** Once a day the Worker deletes the proposals that expired, rejected ones included, with their conversations, and
 the words that were proposed, a day after the decision. It wakes the database for about five minutes, which is less than 1
@@ -243,6 +256,8 @@ Estimate on a laptop, in the local Workers runtime, without the OAuth part (abou
 | `propose_memory` | 8 ms, before that change | 2.5 ms |
 | Review page: 6 proposals waiting | 5 ms (8 before) | 1.5 ms (1.6 before) |
 | Review page: 50 proposals waiting | 8 ms (11 before) | 2.2 ms (2.7 before) |
+| Review page: 50 waiting, with texts of 2,000 characters | 8 ms (11 before) | 2.7 ms (5.7 before) |
+| Review page: the same, with a "→" in every sentence | 10 ms (32 before) | 4 ms (24 before) |
 | Review page: approve one, with its embedding | 8 ms (10 before) | 2.5 ms (2.6 before) |
 | Review page: the memory, 50 facts | 6 ms | 1.9 ms |
 
@@ -250,7 +265,12 @@ Estimate on a laptop, in the local Workers runtime, without the OAuth part (abou
 laptop busy, had given 12 and 18 ms. The difference comes from building the two main pages once at startup, reading
 everything for a page in one query, and looking for odd characters only in texts that are not plain.
 
-So the first call stays below the 10 ms of the free plan here, with little to spare. If the Worker were stopped halfway
+In the two rows with long texts, "before" is the version that searched the whole of every text that had anything unusual in it,
+many times. Those searches are slow, so now they only see the unusual characters and their neighbors. A comparison with the
+old version on 400,000 random texts found no other result. The worst case is a text made to be slow, like 2,000 accents piled
+up in pairs: 50 of those still take about 20 ms, a little less than before.
+
+So the first call stays at or below the 10 ms of the free plan here, with little to spare. If the Worker were stopped halfway
 through an approval, the decision would already be stored and answered, and the daily run would finish the embedding.
 
 | | MCP server | Review page | Limit |

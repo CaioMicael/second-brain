@@ -17,7 +17,8 @@
 - Dates of the owner come from `brain.local_date()`, never from `current_date` or the Worker's clock.
 - Code, comments and README in English; the review page, `docs/*.pt-BR.md` and the sample notes in Brazilian Portuguese.
 - Comments explain why, not what.
-- On the review page, facts that are not used anymore are "Fora de uso", everywhere. The key of a fact is its "assunto".
+- On the review page, facts that are not used anymore are "Fora de uso", everywhere. The key of a fact is its "assunto". The
+  decisions of the last 24 hours are "Decididas há pouco".
 
 ## Rules that protect the user
 
@@ -41,7 +42,8 @@
   or deleted, and goes back to being a proposal only for a day. Change that function, not the code around it.
 - On the review page, the text of a fact is untrusted. Build HTML only with `html` (`src/review/markup.ts`), show such
   text with `reveal()`, `revealLine()` or `quoted()`, and store it with `clean()` or `cleanLine()`: the test "what is on the
-  screen is what is stored" compares the two. No scripts and no links made from it. What the page says about a proposal
+  screen is what is stored" compares the two. What a decision stores and Claude gets (title, text, key, kind, quote) is in
+  sight next to the buttons, never folded away. No scripts and no links made from it. What the page says about a proposal
   stays outside its card.
 - Every change on that page is a POST that goes through `act()` and names the version that the owner saw (`Seen`). A GET
   never changes anything. Approving several at once does not exist, on purpose.

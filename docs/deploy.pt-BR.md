@@ -13,7 +13,8 @@ São dois Workers, publicados separadamente:
 
 - **Já tem a fase 0 no ar?** Siga só [Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
 - **É a primeira vez?** Siga do passo 1 ao 7 de [Primeira publicação do servidor](#primeira-publicação-do-servidor) e
-  depois [Publicar a página de aprovação](#publicar-a-página-de-aprovação).
+  depois [Publicar a página de aprovação](#publicar-a-página-de-aprovação) até o último passo, que tira a pasta da
+  produção.
 
 Tudo cabe nos planos gratuitos da Cloudflare, do GitHub e do Neon, sem cadastrar cartão.
 Itens com ⚠️ não puderam ser confirmados na documentação oficial ou não foram testados (consulta em 24/12/2026).
@@ -42,7 +43,20 @@ neon login
 neon link
 ```
 
-O `neon link` pergunta a organização e o projeto. Depois:
+O `neon link` pergunta a organização e o projeto. Depois, veja se já existe um branch `dev`:
+
+```sh
+neon branches list
+```
+
+Se não existir, crie agora, **antes** de mexer na produção. É o banco de desenvolvimento, para onde você volta no passo 6:
+
+```sh
+neon branches create --name dev --schema-only --no-secrets
+neon roles reset-password neondb_owner --branch dev
+```
+
+O segundo comando mostra a senha nova. Não precisa anotar; limpe a tela. Agora, a produção:
 
 ```sh
 neon checkout production
@@ -105,7 +119,9 @@ Siga [Publicar a página de aprovação](#publicar-a-página-de-aprovação) e v
 neon checkout dev
 ```
 
-Faça isso logo. O `dev` é um banco separado, só com dados fictícios e com senhas próprias. **Nunca crie um branch a partir
+Faça isso logo, e confira com `neon status` se aparece `Branch  dev`. O `dev` é um banco separado, só com dados fictícios
+e com senhas próprias. Se você acabou de criá-lo, ele está vazio: os comandos que o preparam estão no
+[README](../README.md#run-and-test). **Nunca crie um branch a partir
 do `production`:** ele nasceria com as suas memórias e com as mesmas senhas. Para uma experiência descartável, use
 `neon checkout NOME --create`, que copia o `dev` e se apaga sozinho depois de 7 dias.
 
@@ -232,11 +248,26 @@ A sessão dura uma hora. Depois disso, um toque em **Entrar com o GitHub** costu
 ### 5. Conhecer a página
 
 - **Uma proposta por vez.** Aprovar ou rejeitar leva à próxima. **Decidir depois** só pula, sem gravar nada.
-- **Desfazer** fica na faixa do topo e, para as outras decisões do dia, em **⋯ > Decididas hoje**. Vale por 24 horas e
-  enquanto a proposta não vence. Depois disso, um fato aprovado só pode ser tirado de uso.
+- **O assunto** aparece em cada proposta, porque o Claude também o recebe. Ele só dá nome ao que o fato trata, em até 5
+  palavras e 40 letras. Se parecer uma ordem, rejeite.
+- **Desfazer** fica na faixa do topo e, para as outras decisões, em **⋯ > Decididas há pouco**. Vale por 24 horas e enquanto
+  a proposta não vence. Corrigir o fato encerra esse prazo. Depois, um fato aprovado só pode ser tirado de uso.
 - **Não existe aprovar várias.** Rejeitar várias, sim: em **Ver todas > Selecionar** ou em **⋯ > Rejeitar todas**.
-- **Faixa vermelha:** o texto tem partes escondidas ou letras de outro alfabeto. Na dúvida, rejeite.
+- **Faixa vermelha:** o texto tem partes escondidas, letras de outro alfabeto ou um endereço com letras e sinais que imitam os
+  comuns. Um endereço com acento também recebe o aviso. Na dúvida, rejeite.
 - **Fora de uso:** onde ficam os fatos trocados e os que você tirou. O Claude não vê, e dá para voltar a usar.
+
+### 6. Voltar para o desenvolvimento
+
+Se a pasta ainda estiver na produção, volte agora:
+
+```sh
+neon checkout dev
+neon status
+```
+
+Tem de aparecer `Branch  dev`. Se ele acabou de ser criado, está vazio: os comandos que o preparam estão no
+[README](../README.md#run-and-test).
 
 ## Primeira publicação do servidor
 
@@ -313,16 +344,9 @@ O servidor usa o número, e não o login, porque um login pode ser trocado e reg
 ### 5. Preparar o banco e gravar os segredos
 
 Crie a conta em <https://neon.com> e um projeto com Postgres 18. Instale o CLI com `npm install -g neon` e ligue a pasta
-ao projeto com `neon link`. Crie o banco de desenvolvimento **antes** de preparar a produção:
-
-```sh
-neon branches create --name dev --schema-only --no-secrets
-neon roles reset-password neondb_owner --branch dev
-```
-
-O segundo comando mostra a senha nova. Não precisa anotar; limpe a tela. Depois faça os passos 2 e 3 de
-[Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1). O passo 6 de lá fica para o fim, depois da
-página de aprovação.
+ao projeto com `neon link`. Depois faça os passos 2 e 3 de
+[Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1). O passo 2 cria também o banco de desenvolvimento.
+A pasta fica apontada para a **produção** até o último passo da página de aprovação, que volta para o `dev`.
 
 Rode um por vez e cole o valor quando o comando pedir:
 
@@ -417,11 +441,14 @@ painel.
 4. **"Pedido recusado":** a página foi aberta antes de um novo login. Volte ao início e repita.
 5. **"O banco não respondeu":** o `database_error` do log diz o motivo, como na lista acima.
 6. **"Só é achado pelas mesmas palavras"**, em **Memória**: a Workers AI falhou na hora de aprovar. O fato vale. Toque em
-   **Preparar agora** ou espere: a limpeza das 6h tenta de novo.
+   **Preparar agora** ou espere: a limpeza das 6h tenta de novo, 20 fatos por dia. Se for sempre o mesmo, o modelo recusa
+   aquele texto: escreva de outro jeito, em **Corrigir**.
 7. **"Este assunto já é de um fato reservado":** a página não pode mostrar esse fato, mas dois fatos não podem ter o mesmo
    assunto. Aprove com o nome sugerido ou escolha outro.
-8. **"Não deu para desfazer":** o fato mudou depois, já passou um dia ou outro fato ocupou o assunto. Nada mudou. Em
-   **Memória**, tire de uso ou corrija.
+8. **"Não deu para desfazer":** o fato foi corrigido ou saiu de uso, já se passaram 24 horas ou outro fato ocupou o assunto.
+   Nada mudou. Em **Memória**, tire de uso ou corrija.
+9. **"Esta proposta não espera mais a sua decisão":** ela foi decidida em outra aba ou venceu. Se você tinha editado, a edição
+   não foi gravada. Veja em **⋯ > Decididas há pouco** e, se for o caso, corrija o fato em **Memória**.
 
 ## Cortar o acesso ou apagar tudo
 
