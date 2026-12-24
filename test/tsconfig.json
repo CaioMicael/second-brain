@@ -6,5 +6,12 @@
   },
   "include": ["."],
   // These run in Node; see ../db/tsconfig.json.
-  "exclude": ["e2e/run.ts", "db", "support/database.ts", "support/fake-neon.ts"]
+  "exclude": [
+    "e2e/run.ts",
+    "db",
+    "backup",
+    "support/database.ts",
+    "support/fake-neon.ts",
+    "support/fake-b2.ts"
+  ]
 }

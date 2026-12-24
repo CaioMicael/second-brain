@@ -44,6 +44,15 @@ export default defineConfig({
           testTimeout: 30_000,
         },
       },
+      {
+        test: {
+          name: 'backup',
+          include: ['test/backup/*.test.ts'],
+          fileParallelism: false,
+          // Each cycle restores a whole database.
+          testTimeout: 60_000,
+        },
+      },
     ],
   },
 });
