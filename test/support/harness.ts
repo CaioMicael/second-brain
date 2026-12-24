@@ -2,7 +2,7 @@ import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env as testEnv } from 'cloudflare:workers';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { neon } from '@neondatabase/serverless';
-import { afterEach, beforeEach, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import type { Env } from '../../src/config';
 import worker from '../../src/index';
 import { DATABASE_HOST, databaseUrl } from './database-url';
@@ -48,6 +48,15 @@ const { FAKE_NEON, ...bindings } = testEnv as unknown as Env & { FAKE_NEON: Fetc
 export const env: Env = { ...bindings, AI: fakeAi as unknown as Ai };
 export const github = new FakeGitHub();
 export let logs: string[] = [];
+
+// The first request creates the database, which can take longer than a test may.
+beforeAll(async () => {
+  await FAKE_NEON.fetch('https://api.neon.test/sql', {
+    method: 'POST',
+    headers: { 'neon-connection-string': databaseUrl('owner') },
+    body: JSON.stringify({ query: 'SELECT 1' }),
+  });
+}, 60_000);
 
 beforeEach(() => {
   logs = [];
