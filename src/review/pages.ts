@@ -36,8 +36,9 @@ export const isNotice = (value: string | null): value is Notice =>
 
 /** Why a form came back without doing anything. */
 const PROBLEMS = {
+  // Does not say that nothing was stored: if the answer to the first attempt was lost, it is the second that fails.
   changed:
-    'Algo não está mais como você viu nesta página. Nada foi gravado. Confira de novo antes de decidir.',
+    'Algo não está mais como você viu nesta página. Confira o que vale agora antes de decidir de novo.',
   key_taken: 'Já existe um fato aprovado com esta chave. Nada foi gravado.',
   no_title: 'Escreva um título de até 120 caracteres.',
   no_body: 'Escreva um texto de até 2.000 caracteres.',

@@ -1,5 +1,5 @@
 // Checks the tests themselves: removes one protection of the database at a time, on PGlite, and expects some
-// test to fail. A mutation that "survives" is a protection nobody would miss. Takes about 20 minutes.
+// test to fail. A mutation that "survives" is a protection nobody would miss. Takes about 11 minutes.
 //   npm run test:mutations              all of them
 //   npm run test:mutations -- policy    only those with this word in the name
 import { rmSync } from 'node:fs';

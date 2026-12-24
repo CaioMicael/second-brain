@@ -150,7 +150,7 @@ async function show(context: Context): Promise<Response> {
     return page(listPage(session, proposals, { notice, withoutEmbedding, selectAll }));
   }
   if (url.pathname === '/facts') {
-    const words = (url.searchParams.get('words') ?? '').trim().slice(0, 100).replaceAll('\0', '');
+    const words = cleanLine((url.searchParams.get('words') ?? '').slice(0, 100));
     const old = url.searchParams.has('old');
     return page(factsPage(session, await listFacts(query, words, old), { words, old }));
   }
@@ -170,7 +170,8 @@ async function showProposal(context: Context, id: string, again?: Again): Promis
   const { query, session } = context;
   const proposal = await getFact(query, id);
   if (proposal?.status !== 'proposed' || proposal.expired) {
-    const text = 'Ela já foi decidida, venceu ou foi apagada. Nada foi gravado agora.';
+    const text =
+      'Ela já foi decidida, venceu ou foi apagada. Se você acabou de decidir, confira nos fatos aprovados.';
     return page(messagePage('Esta proposta não está mais pendente', text, session), again ? 409 : 404);
   }
   const fields = again?.seen.version === proposal.version ? again.fields : fieldsOf(proposal);
