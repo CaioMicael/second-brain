@@ -84,7 +84,7 @@ export const QUESTIONS: readonly Question[] = [
 
 /**
  * A second set, about other parts of the data. Written after seeing only the totals of a first version of the
- * search, and used once, after the search was final. It shows whether the choices made with QUESTIONS hold up.
+ * search, and used only after the search was final. It shows whether the choices made with QUESTIONS hold up.
  */
 export const HOLDOUT: readonly Question[] = [
   ...group('same_words', 'HS', [

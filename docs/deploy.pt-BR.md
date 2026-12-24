@@ -1,7 +1,114 @@
 # Como publicar
 
-Leva uns 20 minutos. Tudo cabe nos planos gratuitos da Cloudflare e do GitHub, sem cadastrar cartão.
-Itens com ⚠️ não puderam ser confirmados na documentação oficial (consulta em 22/12/2026).
+- **Já tem a fase 0 no ar?** Siga só [Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
+- **É a primeira vez?** Siga do passo 1 ao 7. No passo 5, prepare também o banco.
+
+Tudo cabe nos planos gratuitos da Cloudflare, do GitHub e do Neon, sem cadastrar cartão.
+Itens com ⚠️ não puderam ser confirmados na documentação oficial ou não foram testados (consulta em 24/12/2026).
+
+## Atualizar da fase 0 para a fase 1
+
+A ordem importa: primeiro o banco, depois o segredo, por último o código. Assim o conector não fica fora do ar.
+
+No PowerShell, escreva `npm.cmd`, `npx.cmd` e `neon.cmd` no lugar de `npm`, `npx` e `neon`.
+
+### 1. Pegar o código
+
+```sh
+git switch phase-1
+npm ci
+```
+
+### 2. Preparar o banco de produção
+
+```sh
+neon checkout production
+neon status
+```
+
+**Confira se aparece `Branch  production`.** Os próximos comandos agem no branch que estiver selecionado.
+
+```sh
+npm run db:migrate
+npm run db:password -- brain_mcp
+npm run db:seed
+npm run db:embed
+```
+
+O que cada um faz:
+
+1. `db:migrate` cria as tabelas, as regras e os papéis. Rodar de novo não estraga nada.
+2. `db:password` cria a senha do papel que o servidor usa. Ela não aparece na tela: fica no arquivo
+   `.env.brain_mcp.production`, que o git ignora.
+3. `db:seed` carrega os dados fictícios da Helena, para você testar.
+4. `db:embed` transforma os textos em vetores na Workers AI. Deve terminar com `production: 86 passages embedded`.
+
+### 3. Gravar o segredo
+
+```sh
+npx wrangler secret bulk .env.brain_mcp.production
+```
+
+O servidor antigo ignora esse segredo, então nada muda ainda. Depois apague o arquivo:
+
+```sh
+rm .env.brain_mcp.production
+```
+
+O segredo tem de ser o do papel `brain_mcp`. Se você colar o endereço do dono do banco (`neondb_owner`), o servidor
+recusa e responde que o banco não está configurado.
+
+### 4. Publicar
+
+```sh
+npm run deploy
+git checkout wrangler.jsonc
+```
+
+O segundo comando descarta o ID do KV que o Wrangler possa ter escrito no arquivo.
+
+### 5. Voltar para o desenvolvimento
+
+```sh
+neon checkout phase-1
+```
+
+Faça isso logo, para que nenhum teste aja na produção por engano. Os branches de desenvolvimento se apagam sozinhos
+depois de 7 dias. Se o `phase-1` não existir mais, crie outro com `neon checkout dev --create` e repita nele os quatro
+comandos `db:` do passo 2.
+
+### 6. Conferir
+
+1. No Claude, abra o conector. Em **Tool permissions** devem aparecer três tools: `Search memory`, `Read a memory` e
+   `Propose a memory`. ⚠️ Se só houver duas, desconecte e conecte de novo.
+2. No celular, em uma conversa nova, peça: "Procure na minha memória por que a Helena mudou de profissão." A resposta
+   deve falar dos nove anos como contadora. Essa pergunta só funciona com a busca por sentido.
+3. Peça: "Proponha uma memória: a Helena quer testar esmalte azul em abril." Depois peça: "Procure esmalte azul em
+   abril." A proposta **não** pode aparecer.
+4. Rode `npx wrangler tail` e faça mais uma busca. Não pode aparecer `database_error` nem `embedding_failed`.
+
+A primeira busca depois de alguns minutos parado demora cerca de um segundo a mais, porque o Neon grátis desliga o
+banco quando ele não é usado.
+
+### 7. Limpar o que sobrou da fase 0
+
+As propostas antigas ficaram no KV e somem sozinhas em 30 dias. Quando tiver certeza de que não vai voltar para a versão
+anterior, apague o armazenamento que tem `PROPOSALS` no nome:
+
+```sh
+npx wrangler kv namespace list
+npx wrangler kv namespace delete --namespace-id ID
+```
+
+### Se der errado
+
+`npx wrangler rollback` volta para a versão anterior, desde que o KV das propostas ainda exista. O banco pode ficar como
+está, porque a versão antiga não o usa. ⚠️ Não testado neste projeto.
+
+### Antes de colocar dado real
+
+Ainda não coloque: faltam a página de aprovação e o backup. Quando chegar a hora, tire os dados fictícios com
+`neon checkout production` e `npm run db:seed -- --remove`.
 
 O servidor é publicado **antes** de ter os segredos. Isso é seguro: sem eles, ninguém consegue entrar.
 
@@ -31,8 +138,8 @@ npm run deploy
 
 - Se a conta for nova, o Wrangler oferece registrar um subdomínio `workers.dev`. Aceite e escolha um nome. Ele
   aparece na URL pública, então evite dados pessoais.
-- O Wrangler cria sozinho os dois armazenamentos KV e escreve os IDs deles em `wrangler.jsonc`. **Descarte essa
-  mudança**, porque as próximas publicações funcionam sem os IDs:
+- O Wrangler cria sozinho o armazenamento KV e escreve o ID dele em `wrangler.jsonc`. **Descarte essa mudança**, porque
+  as próximas publicações funcionam sem o ID:
 
   ```sh
   git checkout wrangler.jsonc
@@ -73,7 +180,11 @@ gh api user --jq .id
 
 O servidor usa o número, e não o login, porque um login pode ser trocado e registrado por outra pessoa.
 
-## 5. Gravar os segredos
+## 5. Preparar o banco e gravar os segredos
+
+Crie a conta em <https://neon.com> e um projeto com Postgres 18. Instale o CLI com `npm install -g neon` e ligue a pasta
+ao projeto com `neon link`. Depois faça os passos 2, 3 e 5 de
+[Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
 
 Rode um por vez e cole o valor quando o comando pedir:
 
@@ -100,7 +211,8 @@ Desktop para conectores personalizados.
 4. Na página de permissão, confira se o domínio do título e o destino ("Access goes to") são **claude.ai**. O nome
    que o app dá a si mesmo não é verificado. Marque **Propose new memories** se quiser liberar a proposta já no
    primeiro login. Clique em **Allow** e entre no GitHub.
-5. Abra a página do conector. Em **Tool permissions** devem aparecer `Search memory` e `Propose a memory`.
+5. Abra a página do conector. Em **Tool permissions** devem aparecer `Search memory`, `Read a memory` e
+   `Propose a memory`.
 
 No plano Free do Claude cabe um conector personalizado.
 
@@ -124,15 +236,11 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
   próprio servidor, sem consultas nem textos.
 - **CPU:** **Workers & Pages > second-brain > Metrics**, no gráfico de **CPU time**. Estouro do limite aparece como
   `Exceeded CPU limit` em **Errors by outcome**.
-- **Propostas pendentes:** troque `ID` pelo código que a tool devolveu.
+- **Propostas pendentes:** no painel do Neon, abra o **SQL Editor**, escolha o branch `production` e rode:
 
-  ```sh
-  npx wrangler kv key list --binding PROPOSALS --remote
-  npx wrangler kv key get "proposal:ID" --binding PROPOSALS --remote
+  ```sql
+  SELECT title, body, created_at FROM brain.fact WHERE status = 'proposed' ORDER BY created_at DESC;
   ```
-
-  ⚠️ Não testado sem os IDs em `wrangler.jsonc`. Se o Wrangler reclamar, use `--namespace-id` com o ID mostrado em
-  `npx wrangler kv namespace list`.
 
 ## Se o Claude não conectar
 
@@ -143,7 +251,14 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
    GitHub ou ID errado.
 4. **Aparece `storage_error`:** a cota diária do KV deve ter acabado. Logins e renovações voltam às 21h de Brasília
    (00:00 UTC).
-5. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
+5. **Aparece `database_error`:** o campo `code` diz o motivo. A busca e a leitura não funcionam até resolver.
+   - `not_configured`: falta o segredo `MCP_DATABASE_URL` ou ele não é do papel `brain_mcp`.
+   - `28P01`: a senha mudou. Refaça os passos 2 (só o `db:password`) e 3 da atualização.
+   - `http_402`: a cota mensal do Neon acabou.
+   - `unreachable` ou `http_5xx` só com `attempt: 1`: o banco estava acordando, e a segunda tentativa funcionou.
+6. **Aparece `embedding_failed`:** a busca continua, mas só por palavras. `3036` significa que a cota diária da Workers
+   AI acabou; ela volta às 21h de Brasília.
+7. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
    está no log, e a lista fica em `src/mcp.ts`.
 
 ## Cortar o acesso ou apagar tudo
@@ -158,9 +273,12 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
     npx wrangler kv key list --binding OAUTH_KV --remote
     npx wrangler kv key delete "NOME-DA-CHAVE" --binding OAUTH_KV --remote
     ```
+- **Cortar só o acesso ao banco:** rode `npm run db:password -- brain_mcp` com o branch `production` selecionado e não
+  grave a senha nova no servidor. A antiga para de valer.
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
   2. Rode `npx wrangler delete`.
-  3. Rode `npx wrangler kv namespace list` e apague os dois armazenamentos do projeto:
+  3. Rode `npx wrangler kv namespace list` e apague o armazenamento do projeto (e o antigo `PROPOSALS`, se existir):
      `npx wrangler kv namespace delete --namespace-id ID`.
   4. No GitHub, abra o OAuth App e vá em **Advanced > Delete application**.
+  5. No painel do Neon, abra o projeto e vá em **Settings > Delete**. Isso apaga as memórias de vez.
