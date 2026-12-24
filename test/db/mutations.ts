@@ -2,16 +2,16 @@
 // test to fail. A mutation that "survives" is a protection nobody would miss. Takes about 20 minutes.
 //   npm run test:mutations              all of them
 //   npm run test:mutations -- policy    only those with this word in the name
-import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { openTestDatabase } from '../support/database.ts';
+import { createVitest, type TestSpecification, type Vitest } from 'vitest/node';
+import { openTestDatabase, saveSnapshot } from '../support/database.ts';
 
-const ROOT = join(import.meta.dirname, '../..');
 const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
 
 const CURRENT = 'daterange(valid_from, valid_to) @> brain.local_date()';
 const LINKED = 'id IN (SELECT source_id FROM brain.fact) OR id IN (SELECT source_id FROM brain.evidence)';
+const IN_USE = `status IN ('approved', 'superseded')`;
 
 /** One condition less in each policy, and the protections that are neither a policy nor a privilege. */
 const WRITTEN: [name: string, sql: string][] = [
@@ -64,6 +64,30 @@ const WRITTEN: [name: string, sql: string][] = [
     `policy condition: propose, ${name}`,
     `ALTER POLICY mcp_propose ON brain.${table} WITH CHECK (${rule})`,
   ]),
+  ...(
+    [
+      [
+        'decide, sensitivity',
+        'review_decide ON brain.fact',
+        `${IN_USE} OR (status = 'proposed' AND expires_at > now())`,
+      ],
+      [
+        'decide, expired',
+        'review_decide ON brain.fact',
+        `sensitivity <> 'restricted' AND (${IN_USE} OR status = 'proposed')`,
+      ],
+      [
+        'decide, rejected',
+        'review_decide ON brain.fact',
+        `sensitivity <> 'restricted' AND (${IN_USE} OR (status IN ('proposed', 'rejected') AND expires_at > now()))`,
+      ],
+      ['clear, status', 'review_clear ON brain.fact', 'expires_at <= now()'],
+      ['clear, not expired', 'review_clear ON brain.fact', `status IN ('proposed', 'rejected')`],
+    ] as const
+  ).map(([name, policy, rule]): [string, string] => [
+    `policy condition: review, ${name}`,
+    `ALTER POLICY ${policy} USING (${rule})`,
+  ]),
   ['view: runs as its owner', 'ALTER VIEW brain.memory SET (security_invoker = false)'],
   ['function: refresh_passages as its owner', 'ALTER FUNCTION brain.refresh_passages SECURITY DEFINER'],
   ['function: restrict_sources as its owner', 'ALTER FUNCTION brain.restrict_sources SECURITY DEFINER'],
@@ -80,14 +104,21 @@ const WRITTEN: [name: string, sql: string][] = [
   ['schema: open to everyone', 'GRANT USAGE ON SCHEMA brain TO PUBLIC'],
   ['schema: create in brain', 'GRANT CREATE ON SCHEMA brain TO brain_mcp'],
   ['schema: create in public', 'GRANT CREATE ON SCHEMA public TO brain_mcp'],
-  ['role: no time limit', 'ALTER ROLE brain_mcp RESET statement_timeout'],
-  ['role: skips row level security', 'ALTER ROLE brain_mcp BYPASSRLS'],
-  ['role: creates roles', 'ALTER ROLE brain_mcp CREATEROLE'],
+  ...['brain_mcp', 'brain_review'].flatMap((role): [string, string][] => [
+    [`role: ${role} has no time limit`, `ALTER ROLE ${role} RESET statement_timeout`],
+    [`role: ${role} skips row level security`, `ALTER ROLE ${role} BYPASSRLS`],
+    [`role: ${role} creates roles`, `ALTER ROLE ${role} CREATEROLE`],
+  ]),
   ['role: joins the review role', 'GRANT brain_review TO brain_mcp'],
+  ['role: joins the MCP role', 'GRANT brain_mcp TO brain_review'],
   ['constraint: one approved fact', 'ALTER TABLE brain.fact DROP CONSTRAINT one_approved_fact_per_key'],
   [
     'constraint: approved fact is complete',
     'ALTER TABLE brain.fact DROP CONSTRAINT approved_fact_is_complete',
+  ],
+  [
+    'constraint: superseded fact has a date',
+    'ALTER TABLE brain.fact DROP CONSTRAINT superseded_fact_has_date',
   ],
   ['constraint: one approved document', 'DROP INDEX brain.one_approved_document_per_key'],
 ];
@@ -99,8 +130,9 @@ async function fromCatalog(): Promise<[string, string][]> {
   const tables = await list<{ name: string }>(
     `SELECT relname AS name FROM pg_class WHERE relnamespace = 'brain'::regnamespace AND relkind IN ('r', 'v') ORDER BY 1`,
   );
-  const policies = await list<{ name: string; on: string; cmd: string; open: boolean }>(
-    `SELECT policyname AS name, tablename AS on, cmd, coalesce(qual, 'true') = 'true' AND coalesce(with_check, 'true') = 'true' AS open
+  const policies = await list<{ name: string; on: string; reads: boolean; writes: boolean }>(
+    `SELECT policyname AS name, tablename AS on,
+            coalesce(qual, 'true') <> 'true' AS reads, coalesce(with_check, 'true') <> 'true' AS writes
      FROM pg_policies WHERE schemaname = 'brain' ORDER BY 1, 2`,
   );
   const triggers = await list<{ name: string; on: string }>(
@@ -119,11 +151,14 @@ async function fromCatalog(): Promise<[string, string][]> {
 
   const has = new Set(granted.map(({ object, can, role }) => `${role} ${can} ${object}`));
   return [
-    ...policies.map(({ name, on, cmd, open }): [string, string] => {
+    ...policies.flatMap(({ name, on, reads, writes }): [string, string][] => {
+      const alter = `ALTER POLICY ${name} ON brain.${on}`;
+      const opened: [string, string][] = [];
+      if (reads) opened.push([`policy opened: ${name} on ${on}, which rows`, `${alter} USING (true)`]);
+      if (writes) opened.push([`policy opened: ${name} on ${on}, new rows`, `${alter} WITH CHECK (true)`]);
       // One that already allows everything can only be dropped, which takes access away instead of adding it.
-      if (open) return [`policy dropped: ${name} on ${on}`, `DROP POLICY ${name} ON brain.${on}`];
-      const rule = cmd === 'INSERT' ? 'WITH CHECK (true)' : 'USING (true)';
-      return [`policy opened: ${name} on ${on}`, `ALTER POLICY ${name} ON brain.${on} ${rule}`];
+      if (opened.length > 0) return opened;
+      return [[`policy dropped: ${name} on ${on}`, `DROP POLICY ${name} ON brain.${on}`]];
     }),
     ...tables
       .filter(({ name }) => !['memory', 'migration'].includes(name))
@@ -153,39 +188,47 @@ async function fromCatalog(): Promise<[string, string][]> {
   ];
 }
 
-/** Runs the database tests until one fails. Returns its name, or null when all of them pass. */
-function firstFailure(mutation: string): string | null {
-  const vitest = join(ROOT, 'node_modules/vitest/vitest.mjs');
-  const files = ['test/db/access.test.ts', 'test/db/rules.test.ts'];
-  const output = join(ROOT, `dist/mutation-${process.pid}.json`);
-  const { status, stderr } = spawnSync(
-    process.execPath,
-    [
-      ...[vitest, 'run', '--project', 'database', '--bail', '1'],
-      ...['--reporter', 'json', '--outputFile', output, ...files],
-    ],
-    { cwd: ROOT, encoding: 'utf8', env: { ...process.env, TEST_MUTATION: mutation } },
-  );
-  const report = JSON.parse(readFileSync(output, 'utf8')) as {
-    testResults: { message: string; assertionResults: { status: string; fullName: string }[] }[];
-  };
-  rmSync(output);
-  if (status === 0) return null;
-  const failed = report.testResults.flatMap(({ assertionResults }) => assertionResults);
-  const name = failed.find((test) => test.status === 'failed')?.fullName;
+/**
+ * Runs the database tests until one fails. Returns its name, or null when all of them pass. One Vitest serves all the
+ * runs, and each run starts a new process, which reads the variables below.
+ */
+async function firstFailure(
+  vitest: Vitest,
+  files: TestSpecification[],
+  mutation: string,
+): Promise<string | null> {
+  process.env.TEST_MUTATION = mutation;
+  const { testModules } = await vitest.runTestSpecifications(files);
+  for (const module of testModules)
+    for (const test of module.children.allTests('failed')) return test.fullName;
   // Nothing ran: the mutation itself is wrong, which must not count as a test noticing it.
-  if (!name) throw new Error(`Could not run with "${mutation}": ${report.testResults[0]?.message ?? stderr}`);
-  return name;
+  const broken = testModules.find((module) => module.state() !== 'passed' && module.state() !== 'skipped');
+  if (broken) throw new Error(`Could not run with "${mutation}": ${broken.errors()[0]?.message}`);
+  return null;
 }
 
-if (firstFailure('SELECT 1') !== null) throw new Error('The tests must pass before anything is removed');
 const word = process.argv[2] ?? '';
 const mutations = [...WRITTEN, ...(await fromCatalog())].filter(([name]) => name.includes(word));
-const survivors: string[] = [];
-for (const [name, sql] of mutations) {
-  const test = firstFailure(sql);
-  if (test === null) survivors.push(name);
-  console.log(`${test === null ? 'SURVIVED' : 'noticed '}  ${name}${test === null ? '' : `  <-  ${test}`}`);
+const snapshot = join(import.meta.dirname, '../../dist/mutations.tar');
+await saveSnapshot(snapshot);
+process.env.TEST_SNAPSHOT = snapshot;
+const vitest = await createVitest('test', { project: ['database'], watch: false, bail: 1, reporters: [{}] });
+try {
+  const files = (await vitest.globTestSpecifications()).filter(
+    ({ moduleId }) => !moduleId.endsWith('scripts.test.ts'),
+  );
+  if ((await firstFailure(vitest, files, 'SELECT 1')) !== null) {
+    throw new Error('The tests must pass before anything is removed');
+  }
+  const survivors: string[] = [];
+  for (const [name, sql] of mutations) {
+    const test = await firstFailure(vitest, files, sql);
+    if (test === null) survivors.push(name);
+    console.log(`${test === null ? 'SURVIVED' : 'noticed '}  ${name}${test === null ? '' : `  <-  ${test}`}`);
+  }
+  console.log(`${mutations.length - survivors.length} of ${mutations.length} mutations noticed`);
+  if (survivors.length > 0) process.exitCode = 1;
+} finally {
+  await vitest.close();
+  rmSync(snapshot);
 }
-console.log(`${mutations.length - survivors.length} of ${mutations.length} mutations noticed`);
-if (survivors.length > 0) process.exitCode = 1;

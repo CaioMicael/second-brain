@@ -39,10 +39,10 @@ CREATE TABLE brain.fact (
   -- When it stopped being used, whether or not another fact took its place.
   superseded_at timestamptz,
   CHECK (valid_from < valid_to),
-  CHECK ((status = 'superseded') = (superseded_at IS NOT NULL)),
   CHECK (status <> 'proposed' OR expires_at IS NOT NULL),
   CONSTRAINT approved_fact_is_complete
     CHECK (status <> 'approved' OR (key IS NOT NULL AND kind IS NOT NULL AND approved_at IS NOT NULL)),
+  CONSTRAINT superseded_fact_has_date CHECK ((status = 'superseded') = (superseded_at IS NOT NULL)),
   -- On any given day, at most one approved fact per key.
   CONSTRAINT one_approved_fact_per_key
     EXCLUDE USING gist (key WITH =, daterange(valid_from, valid_to) WITH &&) WHERE (status = 'approved')
