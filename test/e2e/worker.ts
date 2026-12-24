@@ -1,6 +1,9 @@
 // Test-only entry point: the real Worker, with GitHub and the MCP client's metadata document faked.
-// The deployed Worker (src/index.ts) has no switch that can redirect sign-in elsewhere.
+// The deployed Worker (src/index.ts) has no switch that can redirect sign-in or the database elsewhere.
+import type { Env } from '../../src/config';
 import worker from '../../src/index';
+import { DATABASE_HOST } from '../support/database-url';
+import { fakeAi } from '../support/fake-ai';
 import { FakeGitHub } from '../support/fake-github';
 import { OWNER_ID } from '../support/secrets';
 
@@ -14,11 +17,18 @@ const CLIENT_DOCUMENT = {
   token_endpoint_auth_method: 'none',
 };
 
+/** Set by run.ts when the database is local. Without it, Neon and Workers AI are the real ones. */
+interface LocalDatabase {
+  FAKE_NEON_URL?: string;
+}
+
+let fakeNeonUrl = '';
 const github = new FakeGitHub();
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo, init?: RequestInit) => {
   const request = new Request(input, init);
   if (request.url === CLIENT_ID) return Response.json(CLIENT_DOCUMENT);
+  if (new URL(request.url).hostname === DATABASE_HOST) return realFetch(new Request(fakeNeonUrl, request));
   return FakeGitHub.handles(new URL(request.url)) ? github.fetch(request) : realFetch(request);
 }) as typeof fetch;
 
@@ -29,6 +39,8 @@ export default {
     if (url.pathname === '/__github') {
       return Response.redirect(github.authorize(url.searchParams.get('to') ?? '', OWNER_ID));
     }
-    return worker.fetch(request, env, ctx);
+    if (!env.FAKE_NEON_URL) return worker.fetch(request, env, ctx);
+    fakeNeonUrl = env.FAKE_NEON_URL;
+    return worker.fetch(request, { ...env, AI: fakeAi as unknown as Ai }, ctx);
   },
-} satisfies ExportedHandler<Parameters<typeof worker.fetch>[1]>;
+} satisfies ExportedHandler<Env & LocalDatabase>;

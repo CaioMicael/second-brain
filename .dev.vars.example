@@ -4,3 +4,6 @@ GITHUB_CLIENT_ID=replace-me
 GITHUB_CLIENT_SECRET=replace-me
 # Numeric ID, not the login: https://api.github.com/users/<login>
 ALLOWED_GITHUB_USER_ID=replace-me
+# Address of the brain_mcp role: copy it from the file that `npm run db:password -- brain_mcp` writes.
+# Any other role is refused, including the owner of the database.
+MCP_DATABASE_URL=replace-me

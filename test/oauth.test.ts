@@ -73,7 +73,7 @@ describe('sign-in', () => {
     const tokens = await getTokens();
     expect(tokens.expires_in).toBe(3600);
     expect(tokens.scope.split(' ').sort()).toEqual(['memory:read', 'offline_access']);
-    expect((await (await connect(tokens.access_token)).listTools()).tools).toHaveLength(2);
+    expect((await (await connect(tokens.access_token)).listTools()).tools).toHaveLength(3);
     expect(events('authorize_started')).toHaveLength(1);
     expect(events('authorize_completed')).toHaveLength(1);
     expect(events('token_issued')).toHaveLength(1);
@@ -84,7 +84,7 @@ describe('sign-in', () => {
     ['Claude Code', CLAUDE_CODE, 'http://localhost:51234/callback'],
   ])('works for %s', async (_, clientId, redirectUri) => {
     const { access_token } = await getTokens({ clientId, redirectUri });
-    expect((await (await connect(access_token)).listTools()).tools).toHaveLength(2);
+    expect((await (await connect(access_token)).listTools()).tools).toHaveLength(3);
   });
 
   it('refuses any other GitHub account', async () => {

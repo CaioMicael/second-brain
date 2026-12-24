@@ -1,9 +1,12 @@
 // End-to-end check: `wrangler dev` plus the official MCP client doing discovery, sign-in with a client
 // metadata document (CIMD), PKCE, consent and tool calls over real HTTP, once per protocol generation.
+//   npm run test:e2e             Postgres in this process, fake embeddings
+//   npm run test:e2e -- --neon   the Neon development branch and the real Workers AI
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,6 +19,11 @@ import {
   StreamableHTTPClientTransport,
   UnauthorizedError,
 } from '@modelcontextprotocol/client';
+
+import { connect, ownerTarget, roleFile } from '../../db/connect.ts';
+import { openTestDatabase } from '../support/database.ts';
+import { databaseUrl } from '../support/database-url.ts';
+import { fakeNeon } from '../support/fake-neon.ts';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const REDIRECT = 'http://localhost:3118/callback';
@@ -124,7 +132,68 @@ class MemoryProvider implements OAuthClientProvider {
   }
 }
 
-async function scenario(origin: string, mode: 'legacy' | { pin: string }): Promise<void> {
+interface Backend {
+  /** Arguments that connect wrangler to the database. */
+  args: string[];
+  asOwner(sql: string): Promise<Record<string, unknown>[]>;
+  close(): Promise<unknown>;
+}
+
+async function localBackend(): Promise<Backend> {
+  const database = await openTestDatabase();
+  const server = createHttpServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const answer = await fakeNeon(
+      database,
+      new Request('http://localhost/sql', {
+        method: 'POST',
+        headers: { 'neon-connection-string': String(request.headers['neon-connection-string']) },
+        body: Buffer.concat(chunks),
+      }),
+    );
+    response.writeHead(answer.status, { 'content-type': 'application/json' }).end(await answer.text());
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert(address && typeof address === 'object');
+  return {
+    args: [
+      ...['--var', `FAKE_NEON_URL:http://127.0.0.1:${address.port}/sql`],
+      ...['--var', `MCP_DATABASE_URL:${databaseUrl('brain_mcp')}`],
+    ],
+    asOwner: async (sql) => (await database.as('owner', [sql])).rows,
+    close: async () => {
+      server.close();
+      await database.close();
+    },
+  };
+}
+
+async function neonBackend(): Promise<Backend> {
+  process.loadEnvFile(join(ROOT, '.env.local'));
+  const { branch, url } = ownerTarget();
+  assert.notEqual(branch, 'production', 'this test writes to the database: use a development branch');
+  const owner = await connect(url);
+  return {
+    args: ['--env', 'neon', '--env-file', roleFile('brain_mcp', branch)],
+    asOwner: async (sql) => (await owner.query(sql)).rows,
+    close: async () => {
+      await owner.query(`DELETE FROM brain.fact WHERE title = '${PROPOSAL.title}'`);
+      await owner.query(`DELETE FROM brain.source WHERE title = 'conversa (client.example)'`);
+      await owner.query(`DELETE FROM brain.usage WHERE client = 'client.example'`);
+      await owner.close();
+    },
+  };
+}
+
+const PROPOSAL = {
+  title: 'Teste e2e',
+  text: 'Uma proposta fictícia sobre um zepelim.',
+  quote: 'anota o zepelim',
+};
+
+async function scenario(origin: string, mode: 'legacy' | { pin: string }, backend: Backend): Promise<void> {
   const provider = new MemoryProvider();
   const newTransport = () =>
     new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), { authProvider: provider });
@@ -147,29 +216,40 @@ async function scenario(origin: string, mode: 'legacy' | { pin: string }): Promi
   const transport = newTransport();
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['propose_memory', 'search_memory']);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['propose_memory', 'read_memory', 'search_memory']);
 
-  const search = await client.callTool({
-    name: 'search_memory',
-    arguments: { queries: ['forno eletrico', 'loja'] },
-  });
-  assert.match(JSON.stringify(search.structuredContent), /mem-002/);
+  const search = async (queries: string[]) => {
+    const result = await client.callTool({ name: 'search_memory', arguments: { queries } });
+    return result.structuredContent as { mode: string; results: { id: string; key: string }[] };
+  };
+  // The first question has no word in common with the answer.
+  const byMeaning = await search(['por que largou a profissão', 'demissão']);
+  assert.equal(byMeaning.mode, 'hybrid');
+  assert(byMeaning.results.some(({ key }) => key === 'carreira_anterior'));
+
+  const byWords = await search(['forno eletrico', 'decisao forno']);
+  const found = byWords.results.find(({ key }) => key === 'forno_principal');
+  assert(found);
+  const memory = await client.callTool({ name: 'read_memory', arguments: { id: found.id } });
+  assert.match(JSON.stringify(memory.structuredContent), /80 litros/);
 
   // Read-only so far: proposing makes the client ask the user for the extra scope.
-  const proposal = {
-    name: 'propose_memory',
-    arguments: { title: 'Teste e2e', text: 'Uma proposta fictícia de teste.' },
-  };
+  const proposal = { name: 'propose_memory', arguments: PROPOSAL };
   await signIn(client.callTool(proposal), transport, true);
   const saved = await client.callTool(proposal);
-  assert.equal((saved.structuredContent as { status: string }).status, 'pending');
+  const { id, status } = saved.structuredContent as { id: string; status: string };
+  assert.equal(status, 'pending');
+  assert.deepEqual(await backend.asOwner(`SELECT title, status FROM brain.fact WHERE id = '${id}'`), [
+    { title: PROPOSAL.title, status: 'proposed' },
+  ]);
 
-  const after = await client.callTool({ name: 'search_memory', arguments: { queries: ['fictícia e2e'] } });
-  assert.deepEqual(after.structuredContent, { results: [] });
+  assert.doesNotMatch(JSON.stringify(await search(['zepelim', 'teste e2e'])), /zepelim/);
+  assert((await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
   console.log(`ok  protocol ${client.getNegotiatedProtocolVersion()}`);
   await client.close();
 }
 
+const backend = await (process.argv.includes('--neon') ? neonBackend() : localBackend());
 const port = await freePort();
 const state = mkdtempSync(join(tmpdir(), 'second-brain-e2e-'));
 const wrangler = spawn(
@@ -179,6 +259,7 @@ const wrangler = spawn(
     'dev',
     ...['--config', join(ROOT, 'test/e2e/wrangler.jsonc')],
     ...['--port', String(port), '--persist-to', state],
+    ...backend.args,
   ],
   {
     detached: process.platform !== 'win32',
@@ -196,13 +277,14 @@ for (const stream of [wrangler.stdout, wrangler.stderr]) {
 try {
   const origin = `http://localhost:${port}`;
   await waitUntilHealthy(origin, wrangler);
-  await scenario(origin, { pin: '2026-07-28' });
-  await scenario(origin, 'legacy');
+  await scenario(origin, { pin: '2026-07-28' }, backend);
+  await scenario(origin, 'legacy', backend);
 } catch (error) {
   console.error(output);
   throw error;
 } finally {
   stop(wrangler);
   await once(wrangler, 'exit').catch(() => {});
+  await backend.close();
   rmSync(state, { recursive: true, force: true, maxRetries: 5 });
 }

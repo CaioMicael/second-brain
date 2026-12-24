@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": { "types": ["node"], "allowImportingTsExtensions": true },
-  "include": ["run.ts", "../../vitest.config.ts"]
+  "include": ["run.ts"]
 }

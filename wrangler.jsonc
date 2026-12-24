@@ -7,8 +7,10 @@
   "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "preview_urls": false,
-  // No IDs: `wrangler deploy` creates both namespaces and finds them again by binding name.
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }, { "binding": "PROPOSALS" }],
+  // No ID: `wrangler deploy` creates the namespace and finds it again by binding name.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // Turns searches into embeddings. The memory itself is in Neon; see db/.
+  "ai": { "binding": "AI", "remote": true },
   "observability": {
     "enabled": true,
     "redact_query_string": true,

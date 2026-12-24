@@ -1,19 +1,25 @@
 {
   "name": "second-brain",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A tiny remote MCP server on Cloudflare Workers. Phase 0: fictional data only.",
+  "description": "A personal memory for Claude: a remote MCP server on Cloudflare Workers, with hybrid search on Postgres (Neon).",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --env-file .dev.vars",
     "check": "biome check .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p test/e2e && tsc --noEmit -p db",
     "test": "vitest run",
     "test:e2e": "node test/e2e/run.ts",
+    "test:neon": "vitest run --project database --mode neon",
+    "db:migrate": "node --env-file=.env.local db/migrate.ts",
+    "db:password": "node --env-file=.env.local db/password.ts",
+    "db:seed": "node --env-file=.env.local db/seed.ts",
+    "db:embed": "node --env-file=.env.local db/embed.ts",
+    "eval": "node --env-file=.env.local db/eval/run.ts",
     "build": "wrangler deploy --dry-run --outdir dist",
     "deploy": "wrangler deploy"
   },

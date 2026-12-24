@@ -1,9 +1,12 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
 import { env as testEnv } from 'cloudflare:workers';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { neon } from '@neondatabase/serverless';
 import { afterEach, beforeEach, vi } from 'vitest';
 import type { Env } from '../../src/config';
 import worker from '../../src/index';
+import { DATABASE_HOST, databaseUrl } from './database-url';
+import { fakeAi } from './fake-ai';
 import { FakeGitHub } from './fake-github';
 import { OWNER_ID } from './secrets';
 
@@ -41,7 +44,8 @@ export const CLAUDE_CODE = publishClient(
   'https://claude.ai/oauth/claude-code-client-metadata',
 );
 
-export const env = testEnv as unknown as Env;
+const { FAKE_NEON, ...bindings } = testEnv as unknown as Env & { FAKE_NEON: Fetcher };
+export const env: Env = { ...bindings, AI: fakeAi as unknown as Ai };
 export const github = new FakeGitHub();
 export let logs: string[] = [];
 
@@ -50,6 +54,7 @@ beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation((line: string) => void logs.push(line));
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input as RequestInfo, init as RequestInit);
+    if (new URL(request.url).hostname === DATABASE_HOST) return FAKE_NEON.fetch(request);
     if (FakeGitHub.handles(new URL(request.url))) return github.fetch(request);
     const document = clientDocuments.get(request.url);
     if (document) return Response.json(document);
@@ -58,6 +63,9 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+/** Looks at the database directly, past what the server can see. */
+export const asOwner = (sql: string, params: unknown[] = []) => neon(databaseUrl('owner')).query(sql, params);
 
 export const events = (name: string) =>
   logs.map((line) => JSON.parse(line) as Record<string, unknown>).filter(({ event }) => event === name);

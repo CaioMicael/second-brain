@@ -1,7 +1,11 @@
 import type { Client } from '@modelcontextprotocol/client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { HIDDEN_FACTS } from '../db/seed/facts';
 import { warmUpMcp } from '../src/mcp';
+import type { SearchResult } from '../src/store';
+import { DATABASE_HOST, databaseUrl } from './support/database-url';
 import {
+  asOwner,
   call,
   connect,
   type Era,
@@ -15,31 +19,46 @@ import {
 } from './support/harness';
 
 const text = (result: Awaited<ReturnType<Client['callTool']>>) => JSON.stringify(result.content);
-const propose = (title: string, body: string) => ({
+const propose = (title: string, body: string, more: Record<string, string> = {}) => ({
   name: 'propose_memory',
-  arguments: { title, text: body },
+  arguments: { title, text: body, ...more },
 });
 
+const search = async (client: Client, queries: string[], limit?: number) => {
+  const result = await client.callTool({ name: 'search_memory', arguments: { queries, limit } });
+  return result.structuredContent as unknown as SearchResult;
+};
+
 describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
-  it('lists two tools with titles and annotations', async () => {
+  it('lists three tools with titles and annotations', async () => {
     const client = await connect((await getTokens()).access_token, era);
     const { tools } = await client.listTools();
     expect(tools.map(({ name, title, annotations }) => ({ name, title, ...annotations }))).toEqual([
       expect.objectContaining({ name: 'search_memory', title: 'Search memory', readOnlyHint: true }),
+      expect.objectContaining({ name: 'read_memory', title: 'Read a memory', readOnlyHint: true }),
       expect.objectContaining({ name: 'propose_memory', readOnlyHint: false, destructiveHint: false }),
     ]);
   });
 
-  it('searches without caring about accents', async () => {
+  it('searches without caring about accents, and reads the whole memory with its sources', async () => {
     const client = await connect((await getTokens()).access_token, era);
-    const result = await client.callTool({
-      name: 'search_memory',
-      arguments: { queries: ['decisao forno eletrico', 'EXPOSIÇÃO'], limit: 2 },
+    const { mode, results } = await search(client, ['decisao forno eletrico'], 2);
+    expect(mode).toBe('hybrid');
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      type: 'fact',
+      key: 'forno_principal',
+      title: 'Decisão: trocar o forno a gás por um elétrico',
+      date: '2026-09-03',
+      source: 'caderno do ateliê',
     });
-    expect(result.structuredContent).toMatchObject({
-      results: [
-        { id: 'mem-001', date: '2026-11-18', source: 'reunião com a curadoria' },
-        { id: 'mem-002', title: 'Decisão: trocar o forno a gás por um elétrico' },
+
+    const memory = await client.callTool({ name: 'read_memory', arguments: { id: results[0]?.id } });
+    expect(memory.structuredContent).toMatchObject({
+      text: expect.stringContaining('80 litros'),
+      sources: [
+        { title: 'caderno do ateliê', relation: 'supports' },
+        { title: 'nota fiscal do forno', relation: 'supports' },
       ],
     });
   });
@@ -55,30 +74,211 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
     expect(events('mcp_request').at(-1)).toMatchObject({ tool: 'search_memory', result: 'tool_error' });
   });
 
-  it('stores a proposal as pending and never returns it in a search', async () => {
+  it('stores a proposal as pending and never returns it', async () => {
     const client = await connect((await getTokens({ propose: true })).access_token, era);
-    const result = await client.callTool(propose('Cor favorita', 'Helena gosta de verde-jabuticaba.'));
+    const result = await client.callTool(
+      propose('Cor favorita', 'Helena gosta de verde-jabuticaba.', {
+        key: 'cores_favoritas',
+        quote: 'gosto dela',
+      }),
+    );
     const { id, status } = result.structuredContent as { id: string; status: string };
     expect(status).toBe('pending');
     expect(text(result)).toContain('Nothing was approved');
 
-    const { keys } = await env.PROPOSALS.list();
-    const saved = keys.find(({ name }) => name === `proposal:${id}`);
-    const days = ((saved?.expiration ?? 0) - Date.now() / 1000) / 86_400;
-    expect(Math.round(days)).toBe(30);
-
-    const search = await client.callTool({
-      name: 'search_memory',
-      arguments: { queries: ['verde-jabuticaba', 'cor favorita'] },
+    const [saved] = await asOwner(
+      `SELECT status, basis, key, source.title, excerpt, round(extract(epoch FROM expires_at - now()) / 86400) AS days
+       FROM brain.fact JOIN brain.source ON source.id = source_id WHERE fact.id = $1`,
+      [id],
+    );
+    expect(saved).toEqual({
+      status: 'proposed',
+      basis: 'stated',
+      key: 'cores_favoritas',
+      title: 'conversa (client.example)',
+      excerpt: 'gosto dela',
+      days: '30',
     });
-    expect(text(search)).not.toContain('jabuticaba');
+
+    expect(JSON.stringify(await search(client, ['verde-jabuticaba', 'cor favorita']))).not.toContain(
+      'jabuticaba',
+    );
+    expect((await client.callTool({ name: 'read_memory', arguments: { id } })).isError).toBe(true);
   });
 
   it('rejects a proposal over the limit and stores nothing', async () => {
-    const before = (await env.PROPOSALS.list()).keys.length;
+    const count = async () => (await asOwner('SELECT count(*) FROM brain.fact'))[0]?.count;
+    const before = await count();
     const client = await connect((await getTokens({ propose: true })).access_token, era);
     expect((await client.callTool(propose('Longa', 'x'.repeat(2001)))).isError).toBe(true);
-    expect((await env.PROPOSALS.list()).keys).toHaveLength(before);
+    expect(await count()).toBe(before);
+  });
+});
+
+describe('search', () => {
+  const connected = async () => connect((await getTokens()).access_token);
+
+  it('finds by meaning what shares no word with the question', async () => {
+    const { results } = await search(await connected(), ['por que largou a profissão']);
+    expect(results[0]?.key).toBe('carreira_anterior');
+  });
+
+  it('merges several queries without repeating a memory, and respects the limit', async () => {
+    const client = await connected();
+    const { results } = await search(client, ['forno', 'forno elétrico', 'argila branca'], 8);
+    const ids = results.map(({ id }) => id);
+    expect(ids).toHaveLength(8);
+    expect(new Set(ids).size).toBe(8);
+    expect((await search(client, ['forno', 'argila'], 1)).results).toHaveLength(1);
+  });
+
+  it('returns only the best section of a document', async () => {
+    const { results } = await search(
+      await connected(),
+      ['hashtags nas publicações', 'formatação sem emoji'],
+      8,
+    );
+    const sections = results.filter(({ key }) => key === 'voz_redes');
+    expect(sections).toHaveLength(1);
+    expect(sections[0]).toMatchObject({
+      type: 'document',
+      snippet: expect.stringContaining('duas hashtags'),
+    });
+  });
+
+  it.each(HIDDEN_FACTS.map(({ marker, status, title }) => [title, marker, status]))(
+    'never returns "%s", not even when asked by its rarest word',
+    async (title, marker) => {
+      const { results } = await search(await connected(), [marker, title], 8);
+      expect(JSON.stringify(results)).not.toContain(marker);
+    },
+  );
+
+  it('survives text that looks like search syntax or SQL', async () => {
+    const queries = [`forno' | !(a & b) <-> c:*`, '\\ "); DROP TABLE brain.fact; --', '% _ {} []', ':-) !!!'];
+    const { mode, results } = await search(await connected(), queries);
+    expect(mode).toBe('hybrid');
+    expect(results.length).toBeGreaterThan(0);
+  });
+
+  it('records what was asked and what came back, where the server itself cannot read it', async () => {
+    const { results } = await search(await connected(), ['receita verde-musgo'], 3);
+    const [usage] = await asOwner(
+      'SELECT client, queries, returned FROM brain.usage ORDER BY id DESC LIMIT 1',
+    );
+    expect(usage).toEqual({
+      client: 'client.example',
+      queries: ['receita verde-musgo'],
+      returned: expect.arrayContaining(results.map(({ id }) => id)),
+    });
+  });
+});
+
+describe('when a service fails', () => {
+  const searchCall = { name: 'search_memory', arguments: { queries: ['forno elétrico'] } };
+
+  it.each([
+    ['fails', async () => Promise.reject(new Error('4006: you have used up your daily free allocation'))],
+    ['answers something else', async () => ({ data: [[1, 2, 3]] })],
+  ])('searches by words only, and says so, when Workers AI %s', async (_, run) => {
+    vi.spyOn(env.AI, 'run').mockImplementation(run as never);
+    const result = await (await connect((await getTokens()).access_token)).callTool(searchCall);
+    expect(result.structuredContent).toMatchObject({
+      mode: 'words_only',
+      results: expect.arrayContaining([expect.objectContaining({ key: 'forno_principal' })]),
+    });
+    expect(text(result)).toContain('Search by meaning is unavailable');
+    expect(events('embedding_failed')).toHaveLength(1);
+  });
+
+  it('does not wait forever for Workers AI', async () => {
+    vi.spyOn(env.AI, 'run').mockImplementation(() => new Promise(() => {}) as never);
+    const result = await (await connect((await getTokens()).access_token)).callTool(searchCall);
+    expect(result.structuredContent).toMatchObject({ mode: 'words_only' });
+    expect(events('embedding_failed')).toMatchObject([{ reason: 'TimeoutError' }]);
+  }, 10_000);
+
+  /** Breaks the database for a number of requests. */
+  const breakDatabase = (times: number, failure: () => Promise<Response>) => {
+    const working = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    let left = times;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new URL(new Request(input as RequestInfo).url).hostname === DATABASE_HOST && left-- > 0
+        ? failure()
+        : working(input as RequestInfo, init as RequestInit),
+    );
+  };
+
+  it('tries again once, because the first request can find the database asleep', async () => {
+    const client = await connect((await getTokens({ propose: true })).access_token);
+    breakDatabase(1, async () => new Response('compute is starting', { status: 503 }));
+    expect((await client.callTool(searchCall)).structuredContent).toMatchObject({ mode: 'hybrid' });
+    breakDatabase(1, async () => Promise.reject(new TypeError('network')));
+    expect(
+      (await client.callTool(propose('Nova tentativa', 'Texto fictício da proposta.'))).isError,
+    ).toBeFalsy();
+    expect(await asOwner(`SELECT 1 AS one FROM brain.fact WHERE title = 'Nova tentativa'`)).toHaveLength(1);
+    expect(events('database_error')).toMatchObject([{ code: 'http_503' }, { code: 'unreachable' }]);
+  });
+
+  it('does not repeat a proposal when only the answer to the first attempt was lost', async () => {
+    const client = await connect((await getTokens({ propose: true })).access_token);
+    const working = vi.mocked(fetch).getMockImplementation() as typeof fetch;
+    let lost = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const request = new Request(input as RequestInfo, init as RequestInit);
+      const isDatabase = new URL(request.url).hostname === DATABASE_HOST;
+      const response = await working(request);
+      if (!isDatabase || lost) return response;
+      lost = true;
+      throw new TypeError('connection reset');
+    });
+    expect(
+      (await client.callTool(propose('Resposta perdida', 'Texto fictício da proposta.'))).isError,
+    ).toBeFalsy();
+    expect(lost).toBe(true);
+    expect(await asOwner(`SELECT 1 AS one FROM brain.fact WHERE title = 'Resposta perdida'`)).toHaveLength(1);
+  });
+
+  it('answers with a generic error when the database refuses, without repeating what it said', async () => {
+    const client = await connect((await getTokens()).access_token);
+    breakDatabase(9, async () =>
+      Response.json(
+        { message: 'segredo no erro', code: '42501', detail: 'segredo no detalhe' },
+        { status: 400 },
+      ),
+    );
+    const result = await client.callTool(searchCall);
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain('did not answer');
+    expect(text(result) + logs.join()).not.toContain('segredo');
+    expect(events('database_error')).toMatchObject([{ code: '42501', attempt: 1 }]);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a database address', 'https://example.com'],
+    ['the owner of the database', databaseUrl('neondb_owner')],
+    ['the role of the review page', databaseUrl('brain_review')],
+  ])('refuses to touch the database when the secret is %s', async (_, value) => {
+    const { access_token } = await getTokens();
+    const requests = vi.mocked(fetch).mock.calls.length;
+    const response = await call(
+      MCP_URL,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${access_token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: searchCall }),
+      },
+      { MCP_DATABASE_URL: value },
+    );
+    expect(await response.text()).toContain('not configured');
+    expect(events('database_error')).toMatchObject([{ code: 'not_configured' }]);
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
   });
 });
 

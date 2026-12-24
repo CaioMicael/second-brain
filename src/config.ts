@@ -1,10 +1,13 @@
 export interface Env {
   OAUTH_KV: KVNamespace;
-  PROPOSALS: KVNamespace;
+  /** Workers AI, for the embeddings. */
+  AI: Ai;
   // Secrets. Optional because the first deploy happens before they are set; see loadConfig().
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   ALLOWED_GITHUB_USER_ID?: string;
+  /** Connection string of the brain_mcp role, never the database owner's; see checkDatabaseUrl(). */
+  MCP_DATABASE_URL?: string;
 }
 
 export interface Config {

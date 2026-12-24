@@ -7,6 +7,7 @@ import {
 } from '@cloudflare/workers-oauth-provider';
 import { type AuthorizeEnv, handleAuthorization } from './authorize';
 import { type AuthProps, type Env, loadConfig, SCOPES } from './config';
+import { warmUpDatabase } from './database';
 import { log } from './log';
 import { handleMcp, warmUpMcp } from './mcp';
 import { logStorageError, markFailures, StorageError } from './storage';
@@ -30,7 +31,7 @@ function createProvider(origin: string): OAuthProvider<Env> {
     resourceMetadata: {
       resource: `${origin}${MCP_PATH}`,
       authorization_servers: [origin],
-      resource_name: 'Second Brain (phase 0)',
+      resource_name: 'Second Brain',
     },
     requiredScopes: [SCOPES.read],
     scopesSupported: Object.values(SCOPES),
@@ -83,13 +84,14 @@ function providerFor(origin: string): OAuthProvider<Env> {
 // a public document is enough: it needs no token and writes no log.
 const warmUps: Promise<unknown>[] = [
   warmUpMcp(),
+  warmUpDatabase(),
   createProvider('https://startup.invalid').fetch(
     new Request(`https://startup.invalid${RESOURCE_METADATA_PATH}${MCP_PATH}`),
     {} as Env,
     { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext,
   ),
 ];
-// They cannot finish at startup (see warmUpMcp), and nothing depends on them.
+// They cannot finish at startup (see warmUpMcp), and nothing depends on them. The database one always fails.
 for (const warmUp of warmUps) warmUp.catch(() => {});
 
 export default {
