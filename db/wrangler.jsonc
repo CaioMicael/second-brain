@@ -1,0 +1,7 @@
+{
+  // Only gives the scripts in this folder access to Workers AI. Never deployed.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "second-brain-scripts",
+  "compatibility_date": "2026-12-17",
+  "ai": { "binding": "AI", "remote": true }
+}

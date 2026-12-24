@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "check": "biome check .",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p test/e2e",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p test/e2e && tsc --noEmit -p db",
     "test": "vitest run",
     "test:e2e": "node test/e2e/run.ts",
     "build": "wrangler deploy --dry-run --outdir dist",
