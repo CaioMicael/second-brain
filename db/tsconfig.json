@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "types": ["node"], "allowImportingTsExtensions": true },
-  "include": [".", "../neon.ts"]
+  "include": [".", "../test/db", "../neon.ts", "../vitest.config.ts"]
 }

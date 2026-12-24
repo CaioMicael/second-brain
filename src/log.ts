@@ -8,7 +8,9 @@ type Event =
   | 'unauthorized'
   | 'mcp_denied'
   | 'mcp_request'
-  | 'storage_error';
+  | 'storage_error'
+  | 'database_error'
+  | 'embedding_failed';
 
 type Fields = Record<string, unknown>;
 

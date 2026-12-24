@@ -1,0 +1,76 @@
+-- Who can do what. Three layers protect the facts from the MCP server: it has no UPDATE or DELETE
+-- anywhere, it can only name some columns when it inserts, and row level security filters every row.
+-- test/db/access.test.ts tries to get around each one.
+
+-- Neither role can log in until the owner gives it a password with `npm run db:password`.
+DO $$
+BEGIN
+  -- The MCP tools in the Worker.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'brain_mcp') THEN CREATE ROLE brain_mcp NOLOGIN; END IF;
+  -- The review page (not built yet). Never give this one to the MCP tools.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'brain_review') THEN CREATE ROLE brain_review NOLOGIN; END IF;
+  -- By default anyone can connect and create temporary tables.
+  EXECUTE format('REVOKE ALL ON DATABASE %I FROM PUBLIC', current_database());
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO brain_mcp, brain_review', current_database());
+END;
+$$;
+ALTER ROLE brain_mcp SET statement_timeout = '10s';
+
+GRANT USAGE ON SCHEMA brain TO brain_mcp, brain_review;
+
+ALTER TABLE brain.source ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.fact ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.evidence ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.document ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.project ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.usage ENABLE ROW LEVEL SECURITY;
+ALTER TABLE brain.passage ENABLE ROW LEVEL SECURITY;
+
+-- MCP: reads what is approved, current and not restricted. The other tables follow from these three.
+GRANT SELECT ON brain.fact, brain.document, brain.project, brain.source, brain.evidence, brain.passage, brain.memory
+  TO brain_mcp;
+CREATE POLICY mcp_read ON brain.fact FOR SELECT TO brain_mcp USING (
+  status = 'approved' AND sensitivity <> 'restricted' AND daterange(valid_from, valid_to) @> current_date
+);
+CREATE POLICY mcp_read ON brain.document FOR SELECT TO brain_mcp USING (
+  status = 'approved' AND sensitivity <> 'restricted'
+);
+CREATE POLICY mcp_read ON brain.project FOR SELECT TO brain_mcp USING (sensitivity <> 'restricted');
+CREATE POLICY mcp_read ON brain.evidence FOR SELECT TO brain_mcp USING (
+  fact_id IN (SELECT id FROM brain.fact)
+);
+CREATE POLICY mcp_read ON brain.source FOR SELECT TO brain_mcp USING (
+  id IN (SELECT source_id FROM brain.fact) OR id IN (SELECT source_id FROM brain.evidence)
+);
+CREATE POLICY mcp_read ON brain.passage FOR SELECT TO brain_mcp USING (
+  memory_id IN (SELECT id FROM brain.memory)
+);
+
+-- MCP: proposes. The status, the sensitivity and the approval date are not in the list of columns, and the
+-- policy would refuse other values even if a later migration added them by mistake.
+GRANT INSERT (id, kind, title, excerpt, dated) ON brain.source TO brain_mcp;
+CREATE POLICY mcp_propose ON brain.source FOR INSERT TO brain_mcp WITH CHECK (kind = 'conversation');
+GRANT INSERT (id, key, kind, title, body, basis, source_id, expires_at) ON brain.fact TO brain_mcp;
+CREATE POLICY mcp_propose ON brain.fact FOR INSERT TO brain_mcp WITH CHECK (
+  status = 'proposed' AND approved_at IS NULL AND sensitivity = 'personal' AND basis IN ('stated', 'inferred')
+);
+
+-- MCP: records searches, but cannot read them back.
+GRANT INSERT (client, queries, returned) ON brain.usage TO brain_mcp;
+CREATE POLICY mcp_record ON brain.usage FOR INSERT TO brain_mcp WITH CHECK (true);
+
+-- Review page: sees everything and decides. It cannot change a source, and deleting is left for when the
+-- page exists. It writes passages because the trigger that builds them runs with its permissions.
+GRANT SELECT ON brain.source, brain.fact, brain.evidence, brain.document, brain.project, brain.usage, brain.passage, brain.memory
+  TO brain_review;
+GRANT INSERT ON brain.source, brain.fact, brain.evidence, brain.document, brain.project TO brain_review;
+GRANT UPDATE ON brain.fact, brain.document, brain.project TO brain_review;
+GRANT UPDATE (useful) ON brain.usage TO brain_review;
+GRANT INSERT, UPDATE, DELETE ON brain.passage TO brain_review;
+CREATE POLICY review_all ON brain.source TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.fact TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.evidence TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.document TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.project TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.usage TO brain_review USING (true) WITH CHECK (true);
+CREATE POLICY review_all ON brain.passage TO brain_review USING (true) WITH CHECK (true);
