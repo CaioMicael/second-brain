@@ -1,9 +1,10 @@
 import type { Basis } from '../../memory';
+import { MAX_KEY_LENGTH } from '../../text';
 import type { Counts, Decision, Fact, Fields, Kind, Seen } from '../facts';
 import { KINDS } from '../facts';
 import { type Html, html, type Value } from '../markup';
 import type { Session } from '../session';
-import { quoted, revealLine } from '../text';
+import { fromKey, quoted, revealLine } from '../text';
 import { ICONS, type Icon, icon } from './icons';
 import { STYLE_ADDRESS } from './style';
 
@@ -22,6 +23,7 @@ export const PROBLEMS = {
   no_title: 'Escreva um título de até 120 caracteres.',
   no_body: 'Escreva um texto de até 2.000 caracteres.',
   no_kind: 'Escolha o que é isto antes de aprovar.',
+  no_key: 'Escreva um assunto de até 5 palavras e 40 letras.',
   taken: 'Outro fato em uso já tem este assunto. Escolha outro nome.',
   // The page cannot see restricted facts, but the database does not let them share a subject with another one either.
   reserved: 'Este assunto já é de um fato reservado, que esta página não pode mostrar. Escolha outro nome.',
@@ -186,6 +188,12 @@ export function proof({ quote, basis }: { quote: string | null; basis: Basis }):
   return html`<p class="proof plain">${icon('guess')}<span><b>O Claude deduziu isto.</b> Confira se é verdade.</span></p>`;
 }
 
+/**
+ * The key, which Claude gets together with the text. Whoever proposes writes it, so it is never folded away: a sentence there
+ * would be approved without being seen.
+ */
+export const subjectOf = (key: string) => html`<p class="subject">Assunto: <span>${fromKey(key)}</span></p>`;
+
 /** Null when the source is restricted. */
 export const originOf = ({ source, source_kind, source_day }: Fact): Html => {
   if (source === null) return html`Origem reservada`;
@@ -224,15 +232,16 @@ function field(
   }</div>`;
 }
 
-/** The fields that change a fact. `subject` is the name on the screen of the field that holds the key. */
+/**
+ * The fields that change a fact, all of them in sight, because the button below stores what they have. `subject` is the name
+ * on the screen of the field that holds the key.
+ */
 export function editor(
   fields: Fields,
   problem: Problem | null,
-  subject: { name: 'key' | 'other_key'; label: string; value: string },
+  subject: { name: 'key' | 'other_key'; label: string; value: string; now?: Html },
 ): Html {
   const only = (...names: Problem[]) => (problem && names.includes(problem) ? problem : null);
-  const picker = (legend: string) =>
-    html`${kindPicker(legend, fields.kind)}${only('no_kind') && remark('danger', PROBLEMS.no_kind, true)}`;
   return html`${field('title', 'Título', only('no_title'), (attributes) => html`<input${attributes} value="${fields.title}" maxlength="120">`, !problem || problem === 'no_title')}
 ${field(
   'body',
@@ -240,9 +249,12 @@ ${field(
   only('no_body'),
   (attributes) => html`<textarea${attributes} maxlength="2000" rows="4">${fields.body}</textarea>`,
 )}
-${!fields.kind && picker('O que é isto?')}
-<details class="more"${only('taken', 'reserved') && html` open`}><summary>Mais opções${icon('down', 16)}</summary><div>
-${fields.kind && picker('Tipo')}
-${field(subject.name, subject.label, only('taken', 'reserved'), (attributes) => html`<input${attributes} value="${subject.value}" maxlength="80">`)}
-</div></details>`;
+${subject.now}
+${field(
+  subject.name,
+  subject.label,
+  only('taken', 'reserved', 'no_key'),
+  (attributes) => html`<input${attributes} value="${subject.value}" maxlength="${MAX_KEY_LENGTH}">`,
+)}
+${kindPicker(fields.kind ? 'Tipo' : 'O que é isto?', fields.kind)}${only('no_kind') && remark('danger', PROBLEMS.no_kind, true)}`;
 }

@@ -44,6 +44,7 @@ export interface Fact {
 /** A fact in use whose key begins like that of another one. Only one with the very same key brings its text. */
 export interface Related extends Seen {
   key: string;
+  kind: Kind;
   title: string;
   body: string | null;
   approved_on: string;
@@ -70,7 +71,7 @@ const related = (key: string, id: string) => `
   CASE WHEN EXISTS (SELECT FROM brain.fact AS other
                     WHERE other.key = ${key} AND other.status = 'approved' AND other.id <> ${id})
   THEN (SELECT json_agg(json_build_object(
-          'id', other.id, 'version', other.xmin::text, 'key', other.key, 'title', other.title,
+          'id', other.id, 'version', other.xmin::text, 'key', other.key, 'kind', other.kind, 'title', other.title,
           'body', CASE WHEN other.key = ${key} THEN other.body END, 'approved_on', ${day('other.approved_at')}
         ) ORDER BY other.key, other.valid_from, other.id)
         FROM brain.fact AS other

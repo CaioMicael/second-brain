@@ -22,6 +22,7 @@ import {
   proof,
   remark,
   seenInput,
+  subjectOf,
   token,
 } from './frame';
 import { icon } from './icons';
@@ -143,8 +144,8 @@ function factView(session: Session, fact: Fact, problem: Problem | null): Html {
 <div class="text">${reveal(fact.body)}</div>
 ${proof(fact)}
 ${!isInUse && html`<p class="note">${fact.replaced ? 'Trocado por um mais novo' : 'Você tirou de uso'} em ${fact.superseded_on}.</p>`}
+${fact.key && subjectOf(fact.key)}
 ${details(isInUse ? 'Em uso' : 'Fora de uso', [
-  ['Assunto', fact.key && fromKey(fact.key)],
   ['Guardado em', fact.approved_on],
   ['Origem', originOf(fact)],
   ['Vale a partir de', fact.valid_from],

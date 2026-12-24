@@ -2,6 +2,7 @@ import { tryEmbed } from '../ai';
 import { type Config, isPrivateConnection, loadConfig, type ReviewEnv } from '../config';
 import { checkDatabaseUrl, DatabaseError, openDatabase, type Query, warmUpDatabase } from '../database';
 import { log } from '../log';
+import { isKey } from '../text';
 import {
   approve,
   clearExpired,
@@ -292,17 +293,32 @@ function readDraft(form: FormData, stored: Fact): Draft | null {
     title,
     body: clean(text(form, 'body')),
     kind: KINDS.find((kind) => kind === form.get('kind')) ?? '',
-    key: (form.has('key') ? toKey(text(form, 'key')) : stored.key) || keyFromTitle(title),
+    // An empty field is a mistake to point out. A name made up from the title would be stored without being seen.
+    key: form.has('key') ? toKey(text(form, 'key')) : (stored.key ?? keyFromTitle(title)),
     other_key: toKey(text(form, 'other_key')),
   };
 }
 
-function problemWith({ title, body, kind }: Fields): Problem | null {
+function problemWith({ title, body, kind, key }: Fields): Problem | null {
   // Postgres counts characters, not UTF-16 units.
   const fits = (value: string, max: number) => value.length > 0 && [...value].length <= max;
   if (!fits(title, 120)) return 'no_title';
   if (!fits(body, 2000)) return 'no_body';
+  if (!isKey(key)) return 'no_key';
   return kind ? null : 'no_kind';
+}
+
+/** What a form of the queue stores if the proposal is approved with it. */
+function readAnswer(form: FormData, proposal: Fact) {
+  const draft = readDraft(form, proposal);
+  const fields: Fields = draft ?? {
+    ...fieldsOf(proposal),
+    kind: proposal.kind ?? KINDS.find((kind) => kind === form.get('kind')) ?? '',
+  };
+  const otherKey = toKey(text(form, 'other_key'));
+  // The subject of its own that it gets when the fact that is already there stays.
+  const key = form.get('action') === 'keep' ? otherKey || freeKey(fields.key, []) : fields.key;
+  return { draft, fields, key };
 }
 
 /** Where to go after a decision: the next proposal, with a way back from this one. */
@@ -335,12 +351,8 @@ async function decide(context: Context, form: FormData, seen: Seen): Promise<Res
     return tooLate(context, form, id, proposal);
   }
   const action = form.get('action');
-  const draft = readDraft(form, proposal);
+  const { draft, fields, key } = readAnswer(form, proposal);
   const isClean = form.get('clean') === '1';
-  const fields = draft ?? {
-    ...fieldsOf(proposal),
-    kind: proposal.kind ?? KINDS.find((kind) => kind === form.get('kind')) ?? '',
-  };
   const again = (view: Screen['view'], more: Partial<Screen> = {}) =>
     showQueue(context, { id, view, draft, later: readLater(form.get('later')), ...more });
 
@@ -350,17 +362,17 @@ async function decide(context: Context, form: FormData, seen: Seen): Promise<Res
   if (care === 'evidence' || (care === 'hidden' && !isClean && !draft)) return again('card');
 
   const comparing = action === 'replace' || action === 'keep';
-  const problem = problemWith(fields);
+  const problem =
+    problemWith({ ...fields, key }) ?? (draft?.other_key && !isKey(draft.other_key) ? 'no_key' : null);
   if (problem) {
     const view = isClean ? 'clean' : 'card';
-    return again(action === 'save' ? 'edit' : comparing ? 'compare' : view, { problem });
+    const isInField = action === 'save' || problem === 'no_key';
+    return again(isInField ? 'edit' : comparing ? 'compare' : view, { problem });
   }
   // The edited text has not been seen with its marks.
   if (action === 'save' && (hasForeign(fields.title) || hasForeign(fields.body))) return again('card');
   if (action !== 'approve' && action !== 'save' && !comparing) return notFound(context);
 
-  const otherKey = toKey(text(form, 'other_key'));
-  const key = action === 'keep' ? otherKey || freeKey(fields.key, []) : fields.key;
   const outcome = await approve(
     query,
     seen,

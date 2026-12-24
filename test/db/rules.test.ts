@@ -59,6 +59,22 @@ describe('one approved and current fact per key', () => {
     await expect(run(fact(1, { from: '2026-02-01', to: '2026-01-01' }))).rejects.toThrow('check constraint');
   });
 
+  it('accepts a key that is a name, and refuses one with room for a sentence', async () => {
+    const names = ['um_dois_tres_quatro_cinco', 'a'.repeat(40), `${'a'.repeat(32)}_b_c_d_e`];
+    for (const key of names) await run(fact(1, { status: 'proposed', key }));
+    const others = [
+      'um_dois_tres_quatro_cinco_seis',
+      'a'.repeat(41),
+      'Forno',
+      'forno principal',
+      'forno_',
+      'chão',
+      '',
+    ];
+    for (const key of others)
+      await expect(run(fact(1, { status: 'proposed', key })), key).rejects.toThrow('key_is_a_short_name');
+  });
+
   it('refuses a second approved version of a document', async () => {
     const version = `INSERT INTO brain.document (key, version, kind, title, body, status, approved_at)
                      VALUES ('perfil', 9, 'profile', 'x', 'x', 'approved', now())`;

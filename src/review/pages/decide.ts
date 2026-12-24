@@ -1,5 +1,5 @@
 import { compare } from '../diff';
-import { type Decision, type Fact, type Fields, PAGE_SIZE, type Queue, type Today } from '../facts';
+import { type Decision, type Fact, type Fields, KINDS, PAGE_SIZE, type Queue, type Today } from '../facts';
 import { type Html, html, type Value } from '../markup';
 import { arrange, careFor, expiresSoon, holders, type Item } from '../queue';
 import type { Session } from '../session';
@@ -27,6 +27,7 @@ import {
   remark,
   seenInput,
   state,
+  subjectOf,
   token,
   undoForm,
 } from './frame';
@@ -199,8 +200,13 @@ ${content}
       fields,
       problem,
       inUse
-        ? { name: 'other_key', label: 'Assunto, se você mantiver os dois', value: fromKey(other) }
-        : { name: 'key', label: 'Assunto', value: proposal.key || draft ? fromKey(fields.key) : '' },
+        ? {
+            name: 'other_key',
+            label: 'Assunto, se você mantiver os dois',
+            value: fromKey(other),
+            now: subjectOf(fields.key),
+          }
+        : { name: 'key', label: 'Assunto', value: fromKey(fields.key) },
     )}</div>
 <div class="push"></div>
 <div class="actions"><div class="stack">${
@@ -273,13 +279,12 @@ ${actions(
   );
 }
 
-const foot = (proposal: Fact, key: string) =>
-  details(originOf(proposal), [
-    ['Assunto', fromKey(key)],
-    ['Origem', proposal.source && html`${revealLine(proposal.source)}, ${proposal.source_day}`],
-    ['Proposta em', proposal.created_on],
-    ['Decidir até', proposal.expires_on],
-  ]);
+const foot = (proposal: Fact, key: string) => html`${subjectOf(key)}
+${details(originOf(proposal), [
+  ['Origem', proposal.source && html`${revealLine(proposal.source)}, ${proposal.source_day}`],
+  ['Proposta em', proposal.created_on],
+  ['Decidir até', proposal.expires_on],
+])}`;
 
 /** "Forno principal 2": the subject of the proposal if the fact that is already there stays. */
 const nextName = (proposal: Fact) =>
@@ -305,6 +310,7 @@ function comparison(
   const [only] = saved;
   const several = saved.length !== 1;
   const [title, body] = isClean || draft ? [fields.title, fields.body] : [proposal.title, proposal.body];
+  const kind = KINDS.find((name) => name === fields.kind) ?? null;
   const titles = !several && only ? compare(cleanLine(only.title), cleanLine(title)) : null;
   const bodies = !several && only ? compare(clean(only.body ?? ''), clean(body)) : null;
   const other =
@@ -321,12 +327,14 @@ ${size}
 <div class="sides moving enter">
 <div><h3>Guardado hoje</h3>${saved.map(
     (fact) => html`<div class="card saved">
+<p class="meta">${kindOf(fact)}</p>
 <p class="title">${titles ? titles[0] : revealLine(fact.title)}</p>
 <div class="text">${bodies ? bodies[0] : reveal(fact.body ?? '')}</div>
 <p class="foot">Guardado em ${fact.approved_on}</p>
 </div>`,
   )}</div>
 <div><h3>${draft ? 'O Claude propõe, com a sua edição' : 'O Claude propõe'}</h3><article class="card">
+<p class="meta">${kindOf({ kind })}</p>
 <h2 class="title">${titles ? titles[1] : revealLine(title)}</h2>
 <div class="text">${bodies ? bodies[1] : reveal(body)}</div>
 ${proof(proposal)}

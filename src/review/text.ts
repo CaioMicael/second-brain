@@ -1,5 +1,5 @@
 import { escapeHtml, HIDDEN_CHARACTERS } from '../html';
-import { tidy, tidyLine } from '../text';
+import { MAX_KEY_LENGTH, MAX_KEY_WORDS, tidy, tidyLine } from '../text';
 import { Html, html } from './markup';
 
 /**
@@ -127,25 +127,32 @@ export function shorten(value: string, length: number): string {
   return characters.length > length ? `${characters.slice(0, length).join('').trimEnd()}…` : value;
 }
 
-/** Turns what the owner types ("Forno principal") into a key ("forno_principal"). */
+/** Turns what the owner types ("Forno principal") into a key ("forno_principal"). It may be too long: see isKey(). */
 export const toKey = (value: string) =>
   value
     .normalize('NFD')
     .replace(/\p{M}/gu, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
-    .slice(0, 80)
     .replace(/^_|_$/g, '');
 
 /** And back. The accents are lost: "Decisão" becomes "Decisao". */
 export const fromKey = (key: string) => (key.charAt(0).toUpperCase() + key.slice(1)).replaceAll('_', ' ');
 
+/** The first words of a key that fit. */
+function firstWords(key: string, words: number, length: number): string {
+  let short = key.split('_').slice(0, words).join('_');
+  while (short.length > length && short.includes('_')) short = short.slice(0, short.lastIndexOf('_'));
+  return short.slice(0, length);
+}
+
 /** The subject of a proposal that came without one. */
-export const keyFromTitle = (title: string) => toKey(title) || 'sem_assunto';
+export const keyFromTitle = (title: string) =>
+  firstWords(toKey(title), MAX_KEY_WORDS, MAX_KEY_LENGTH) || 'sem_assunto';
 
 /** Another name for the same subject: "forno_principal_2". */
 export function freeKey(key: string, taken: string[]): string {
-  const base = key.slice(0, 76).replace(/_$/, '');
+  const base = firstWords(key, MAX_KEY_WORDS - 1, MAX_KEY_LENGTH - 4);
   let number = 2;
   while (taken.includes(`${base}_${number}`)) number++;
   return `${base}_${number}`;

@@ -14,6 +14,7 @@ import * as z from 'zod/v4';
 import { type Env, SCOPES } from './config';
 import { log } from './log';
 import { openStore, type Store } from './store';
+import { KEY, MAX_KEY_LENGTH, MAX_KEY_WORDS } from './text';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -117,14 +118,18 @@ const readOutput = precomputed(
   }),
 );
 
+const KEY_RULE = `The key only names the subject, in up to ${MAX_KEY_WORDS} words and ${MAX_KEY_LENGTH} characters: a-z without accents, 0-9 and "_" between the words, like "forno_principal". Send the proposal again with a shorter key.`;
+
 const completeProposal = z.object({
   title: text(3, 120).describe('Short title in Portuguese.'),
   text: text(10, 2000).describe('One self-contained fact, decision or preference.'),
   key: z
     .string()
-    .regex(/^[a-z0-9]+(_[a-z0-9]+)*$/)
-    .max(80)
-    .describe('Name of what this is about, like "forno_principal". To update a memory, repeat its key.'),
+    .regex(KEY, { error: KEY_RULE, abort: true })
+    .max(MAX_KEY_LENGTH, KEY_RULE)
+    .describe(
+      `Name of what this is about, in up to ${MAX_KEY_WORDS} words and ${MAX_KEY_LENGTH} characters, like "forno_principal". To update a memory, repeat its key.`,
+    ),
   kind: z
     .enum(['profile', 'experience', 'decision', 'preference', 'reference'])
     .describe(

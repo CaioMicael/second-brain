@@ -17,3 +17,9 @@ export const tidy = (value: string) =>
         .trim()
     : value;
 export const tidyLine = (value: string) => tidy(value.replace(/[\n\x85]|[^\S ]/g, ' '));
+
+/** Room for the name of a subject, and not for a sentence. The database has the same rule: key_is_a_short_name. */
+export const MAX_KEY_LENGTH = 40;
+export const MAX_KEY_WORDS = 5;
+export const KEY = new RegExp(`^[a-z0-9]+(_[a-z0-9]+){0,${MAX_KEY_WORDS - 1}}$`);
+export const isKey = (value: string) => value.length <= MAX_KEY_LENGTH && KEY.test(value);

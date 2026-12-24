@@ -159,6 +159,16 @@ const WRITTEN: [name: string, sql: string][] = [
     const [table, constraint] = name.split('.');
     return [`constraint: ${constraint}`, `ALTER TABLE brain.${table} DROP CONSTRAINT ${constraint}`];
   }),
+  ...(
+    [
+      ['number of words', `key ~ '^[a-z0-9]+(_[a-z0-9]+)*$' AND length(key) <= 40`],
+      ['length', `key ~ '^[a-z0-9]+(_[a-z0-9]+){0,4}$'`],
+      ['characters', `key ~ '^[^_]+(_[^_]+){0,4}$' AND length(key) <= 40`],
+    ] as const
+  ).map(([name, rule]): [string, string] => [
+    `constraint: key, ${name}`,
+    `ALTER TABLE brain.fact DROP CONSTRAINT key_is_a_short_name, ADD CONSTRAINT key_is_a_short_name CHECK (${rule})`,
+  ]),
   ['constraint: one approved document', 'DROP INDEX brain.one_approved_document_per_key'],
 ];
 

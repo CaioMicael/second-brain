@@ -125,7 +125,9 @@ progress::-moz-progress-bar { background: var(--soft-ink); border-radius: 2px; }
 .proof b { font-weight: 600; }
 .card > .note { color: var(--soft-ink); font-size: 15px; margin-top: 14px; }
 .foot { color: var(--soft-ink); font-size: 15px; margin-top: 12px; }
-.details { color: var(--soft-ink); font-size: 15px; margin: 12px 0 -12px; }
+.subject { color: var(--soft-ink); font-size: 15px; margin-top: 18px; }
+.subject span { color: var(--ink); font-weight: 550; }
+.details { color: var(--soft-ink); font-size: 15px; margin: 0 0 -12px; }
 .details summary { align-items: center; border-radius: 10px; display: inline-flex; gap: 6px; margin: 0 -8px; max-width: calc(100% + 16px); min-height: 48px; padding: 0 8px; }
 .open { align-items: center; color: var(--link); display: inline-flex; font-weight: 550; gap: 3px; }
 details[open] > summary .icon { transform: rotate(180deg); }
@@ -159,17 +161,17 @@ mark { background: var(--changed-word); border-radius: 4px; -webkit-box-decorati
 .sides .card { padding: 16px 18px; }
 .sides .card + .card { margin-top: 10px; }
 .sides .saved { background: transparent; box-shadow: inset 0 0 0 1.5px var(--hairline); }
-.sides .title { font-size: 19px; margin-top: 0; }
+.sides .title { font-size: 19px; margin-top: 6px; }
 .sides .text { font-size: 17px; margin-top: 6px; }
 .sides .proof { margin-top: 14px; }
-.sides .foot, .sides .details { margin-top: 6px; }
+.sides .foot, .sides .subject { margin-top: 12px; }
 .three { display: grid; gap: 12px; }
 .choice { align-items: center; background: var(--card); border: 1.5px solid var(--line); border-radius: 18px; display: flex; gap: 14px; line-height: 1.35; min-height: 68px; padding: 11px 16px; width: 100%; }
 .choice b { display: block; font-size: 17px; font-weight: 650; }
 .choice small { color: var(--soft-ink); display: block; font-size: 15px; }
 
 /* Typing */
-.card > .field, .card > .kinds, .card > .more { margin-top: 18px; }
+.card > .field, .card > .kinds { margin-top: 18px; }
 .card > .field:first-child { margin-top: 0; }
 .field { display: grid; }
 .field label, legend { font-weight: 600; padding: 0 0 9px 4px; }
@@ -185,9 +187,6 @@ textarea { field-sizing: content; max-height: 420px; min-height: 112px; resize: 
 .chips span { align-items: center; background: var(--card); border: 1.5px solid var(--line); border-radius: 24px; display: flex; font-weight: 550; gap: 7px; min-height: 48px; padding: 0 14px; }
 .chips input:checked + span { background: var(--ink); border-color: var(--ink); color: var(--page); }
 .chips input:focus-visible + span { outline: 3px solid var(--link); outline-offset: 2px; }
-.more summary { align-items: center; border-radius: 10px; color: var(--link); display: inline-flex; font-weight: 550; gap: 4px; margin: -8px; min-height: 48px; padding: 0 8px; }
-.more > div { display: grid; gap: 18px; padding-top: 10px; }
-.more .kinds { margin-top: 0; }
 
 /* Lists */
 .queue { display: flex; flex: 1; flex-direction: column; margin: 0 auto; max-width: 640px; min-width: 0; padding: 4px 16px 0; width: 100%; }
@@ -306,7 +305,7 @@ label.row { cursor: pointer; }
   .inner:has(.sides) { max-width: 860px; }
   .card { padding: 28px 32px; }
   .inner:not(:has(.sides)) .card:has(.text) { display: flex; flex-direction: column; min-height: 316px; }
-  .inner:not(:has(.sides)) .card > .details { margin-top: auto; padding-top: 14px; }
+  .inner:not(:has(.sides)) .card > .subject { margin-top: auto; padding-top: 22px; }
   .push { flex: none; height: 18px; min-height: 0; }
   .actions { align-items: center; display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: flex-end; }
   .actions form { flex: none; }
