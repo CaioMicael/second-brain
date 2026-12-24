@@ -118,7 +118,7 @@ ${old && html`<input type="hidden" name="old" value="1">`}
 ${
   without_embedding > 0 &&
   html`<form class="missing" method="post" action="/embed">${token(session)}
-<p>${embeddingFailed && 'A Workers AI não respondeu. Tente mais tarde. '}${without_embedding} ${plural(without_embedding, 'fato só é achado', 'fatos só são achados')} pelas mesmas palavras.</p>
+<p>${embeddingFailed && 'A Workers AI não preparou tudo. Tente mais tarde. '}${without_embedding} ${plural(without_embedding, 'fato só é achado', 'fatos só são achados')} pelas mesmas palavras.</p>
 <button class="b link">Preparar agora</button></form>`
 }
 ${facts.length === 0 && html`<p class="empty">${nothing}</p>`}

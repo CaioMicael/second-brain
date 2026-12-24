@@ -297,7 +297,8 @@ try {
     console.log(`${test === null ? 'SURVIVED' : 'noticed '}  ${name}${test === null ? '' : `  <-  ${test}`}`);
   }
   console.log(`${mutations.length - survivors.length} of ${mutations.length} mutations noticed`);
-  if (survivors.length > 0) process.exitCode = 1;
+  // Vitest says that it went wrong whenever a test fails, and here that is what should happen.
+  process.exitCode = survivors.length > 0 ? 1 : 0;
 } finally {
   await vitest.close();
   rmSync(snapshot);

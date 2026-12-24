@@ -1,4 +1,4 @@
-import { tryEmbed } from '../ai';
+import { embedOrSay } from '../ai';
 import { type Config, isPrivateConnection, loadConfig, type ReviewEnv } from '../config';
 import { checkDatabaseUrl, DatabaseError, openDatabase, type Query, warmUpDatabase } from '../database';
 import { log } from '../log';
@@ -504,17 +504,32 @@ async function embedInBackground(context: Context, factIds: string[]): Promise<v
   });
 }
 
-/** Returns false when Workers AI did not answer. */
+/**
+ * Returns false when some text still has no embedding. All of them go together, and one by one if that fails, so a text that
+ * the model refuses does not hold the others back. That is 45 requests at most in the daily run, with 50 in the free plan.
+ */
 async function embedMissing({ query, ai }: Pick<Context, 'query' | 'ai'>, factIds: string[] | null) {
   const passages = await passagesToEmbed(query, factIds);
+  const embed = async (some: typeof passages) => {
+    const made = await embedOrSay(
+      ai,
+      some.map((passage) => passage.text),
+    );
+    if (made.vectors) await saveEmbeddings(query, some, made.vectors);
+    return made;
+  };
   if (passages.length === 0) return true;
-  const vectors = await tryEmbed(
-    ai,
-    passages.map((passage) => passage.text),
-  );
-  if (!vectors) return false;
-  await saveEmbeddings(query, passages, vectors);
-  return true;
+  const together = await embed(passages);
+  if (together.vectors) return true;
+  if (!together.tryOthers || passages.length === 1) return false;
+  let isDone = true;
+  for (const passage of passages) {
+    const alone = await embed([passage]);
+    if (alone.vectors) continue;
+    isDone = false;
+    if (!alone.tryOthers) break;
+  }
+  return isDone;
 }
 
 // Compiled while the Worker starts instead of during the first request; see src/index.ts. The first one always fails.

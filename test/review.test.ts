@@ -18,6 +18,7 @@ import {
 import { searchMemory } from '../src/search';
 import { isKey } from '../src/text';
 import { DATABASE_HOST, databaseUrl } from './support/database-url';
+import { fakeAi } from './support/fake-ai';
 import { asOwner, events, logs } from './support/harness';
 import {
   hideOthers,
@@ -30,6 +31,14 @@ import {
   stored,
 } from './support/review';
 
+/** The fake model, after something looks at the texts and maybe throws. */
+const aiThat = (look: (texts: string[]) => void) => {
+  const run = vi.fn(async (model: string, input: { text: string[] }) => {
+    look(input.text);
+    return fakeAi.run(model, input);
+  });
+  return { run } as unknown as Ai;
+};
 const BROKEN_AI = { run: () => Promise.reject(new Error('3036: out of quota')) } as unknown as Ai;
 
 beforeEach(() => hideOthers(true));
@@ -329,11 +338,73 @@ describe('approving', () => {
     await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '2 minutes'`);
     const memory = await owner.see('/facts');
     expect(memory.text).toContain('1 fato só é achado pelas mesmas palavras. Preparar agora');
-    expect((await owner.press(memory, 'Preparar agora')).text).toContain('A Workers AI não respondeu.');
+    expect((await owner.press(memory, 'Preparar agora')).text).toContain('A Workers AI não preparou tudo.');
 
     owner.change({ AI: reviewEnv.AI });
     expect((await owner.press(memory, 'Preparar agora')).text).not.toContain('Preparar agora');
     expect(await search('esporte na piscina')).toContain('Natação');
+  });
+
+  it('is not held back by a text that the model refuses, nor asks one by one when the quota is gone', async () => {
+    const broken = await signedIn({ AI: BROKEN_AI });
+    const ids: string[] = [];
+    for (const [title, text] of [
+      ['Veneno', 'Um texto que o modelo recusa.'],
+      ['Natação', 'Helena faz natação às terças.'],
+      ['Queima', 'A fornada sai às quintas.'],
+    ] as const)
+      ids.push(await approved(broken, { title, text, key: toKey(title) }));
+    await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '2 minutes'`);
+    const missing = async () =>
+      (
+        await asOwner(
+          'SELECT title FROM brain.passage WHERE embedding IS NULL AND fact_id = ANY ($1) ORDER BY title',
+          [ids],
+        )
+      ).map(({ title }) => title);
+    const picky = (message: string) =>
+      aiThat((texts) => {
+        if (texts.some((value) => value.includes('recusa'))) throw new Error(message);
+      });
+
+    for (const code of ['3036', '3040', '3007']) {
+      const down = picky(`${code}: not now`);
+      await worker.scheduled({} as ScheduledController, { ...reviewEnv, AI: down });
+      expect(down.run).toHaveBeenCalledTimes(1);
+    }
+    expect(await missing()).toEqual(['Natação', 'Queima', 'Veneno']);
+
+    const owner = await signedIn({ AI: picky('5006: bad input') });
+    const page = await owner.press(await owner.see('/facts'), 'Preparar agora');
+    expect(page.text).toContain('A Workers AI não preparou tudo. Tente mais tarde. 1 fato só é achado');
+    expect(await missing()).toEqual(['Veneno']);
+    expect(await search('esporte na piscina')).toContain('Natação');
+    // Alone, it is not asked for twice.
+    const alone = picky('5006: bad input');
+    await worker.scheduled({} as ScheduledController, { ...reviewEnv, AI: alone });
+    expect(alone.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays below the 50 requests of the free plan, even when every text but one has to go alone', async () => {
+    const ids = [];
+    for (let index = 0; index < 22; index++)
+      ids.push(await propose({ title: `Texto ${index}`, key: `t_${index}` }));
+    await asOwner(`UPDATE brain.fact SET status = 'approved', approved_at = now() WHERE id = ANY ($1)`, [
+      ids,
+    ]);
+    const AI = aiThat((texts) => {
+      if (texts.length > 1 || texts[0]?.startsWith('Texto 7\n')) throw new Error('5006: bad input');
+    });
+    const before = vi.mocked(fetch).mock.calls.length;
+    await worker.scheduled({} as ScheduledController, { ...reviewEnv, AI });
+    const toDatabase = vi.mocked(fetch).mock.calls.length - before;
+    expect(AI.run).toHaveBeenCalledTimes(21);
+    expect(21 + toDatabase).toBeLessThan(50);
+    const [left] = await asOwner(
+      'SELECT count(*)::int AS count FROM brain.passage WHERE embedding IS NULL AND fact_id = ANY ($1)',
+      [ids],
+    );
+    expect(left).toEqual({ count: 3 });
   });
 
   it('is not reported as a failure when the database stops answering right after it', async () => {
