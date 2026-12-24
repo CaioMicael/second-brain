@@ -136,7 +136,8 @@ A página de aprovação é independente: um problema nela não derruba o conect
 
 ### Antes de colocar dado real
 
-Ainda não coloque: falta o backup. Quando chegar a hora, tire os dados fictícios:
+Primeiro ponha o backup para funcionar e restaure uma cópia, com o [guia de backup](backup.pt-BR.md). Depois tire os dados
+fictícios:
 
 ```sh
 neon checkout production
@@ -417,8 +418,9 @@ painel.
   A antiga para de valer.
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
-  2. Rode `npx wrangler delete` e `npx wrangler delete -c wrangler.review.jsonc`.
-  3. Rode `npx wrangler kv namespace list` e apague o armazenamento do projeto (e o antigo `PROPOSALS`, se existir):
+  2. Para as cópias, apague os arquivos e a chave no Backblaze B2 e o repositório `second-brain-backup`.
+  3. Rode `npx wrangler delete` e `npx wrangler delete -c wrangler.review.jsonc`.
+  4. Rode `npx wrangler kv namespace list` e apague o armazenamento do projeto (e o antigo `PROPOSALS`, se existir):
      `npx wrangler kv namespace delete --namespace-id ID`.
-  4. No GitHub, abra cada um dos dois OAuth Apps e vá em **Advanced > Delete application**.
-  5. No painel do Neon, abra o projeto e vá em **Settings > Delete**. Isso apaga as memórias de vez.
+  5. No GitHub, abra cada um dos dois OAuth Apps e vá em **Advanced > Delete application**.
+  6. No painel do Neon, abra o projeto e vá em **Settings > Delete**. Isso apaga as memórias de vez.

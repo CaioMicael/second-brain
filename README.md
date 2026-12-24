@@ -5,10 +5,11 @@ suggest new entries, from any device. Nothing becomes a memory until its owner a
 reach.
 
 **Status: phase 1, still fictional data only.** Memories live in Postgres (Neon) and are searched by words and by
-meaning, and proposals are decided on the review page. The daily backup does not exist yet, and no real data goes in
-before it does.
+meaning, and proposals are decided on the review page. The daily backup is written and tested, but no real data goes in
+before it runs every day and one of its copies has been restored.
 
-- [docs/phase-1.md](docs/phase-1.md): the database, the review page, how well the search works, CPU and latency.
+- [docs/phase-1.md](docs/phase-1.md): the database, the review page, the backup, how well the search works, CPU and
+  latency.
 - [docs/phase-0.md](docs/phase-0.md): the first test on the phone, and when to stop.
 
 ## How it works
@@ -24,6 +25,8 @@ flowchart LR
   R -- "as brain_review: approves, rejects, replaces" --> P
   R -- "approved texts, as vectors" --> A
   W & R -. "who is this?" .-> G[GitHub]
+  P -- "as brain_backup: reads everything, once a day" --> J[GitHub Actions: copies, restores, compares, encrypts]
+  J -- "a file that only the owner can open" --> S[(Backblaze B2)]
 ```
 
 | Tool | Scope | What it does |
@@ -40,6 +43,11 @@ The **review page** is another Worker, with its own address, GitHub app and data
 the owner approve, edit or reject them. When a proposal has the same key as an approved fact, it shows both side by side:
 replace one with the other, keep both under different keys, or reject. Approved facts can be corrected, taken out of use
 and brought back.
+
+The **backup** runs every day from a private repository, with the program in `backup/`. It copies the database with
+`pg_dump`, restores the copy in memory and compares every table with the original. Only then it encrypts the copy with
+[age](https://age-encryption.org) for two keys that the owner keeps, uploads it with a key that cannot read or delete, and
+gives a signal. When the signal does not come, [Healthchecks.io](https://healthchecks.io) sends an e-mail.
 
 The server is stateless and answers MCP 2026-07-28 and the older `initialize` clients at the same `/mcp` URL.
 Search is a single SQL query: full-text in Portuguese and [pgvector](https://github.com/pgvector/pgvector), merged by
@@ -77,8 +85,10 @@ Then, on that branch:
 npm run db:migrate
 npm run db:password -- brain_mcp        # lets the role log in; the address goes to a file that git ignores
 npm run db:password -- brain_review
+npm run db:password -- brain_backup
 npm run db:seed && npm run db:embed     # fictional data; needs `npx wrangler login`
 npm run test:neon                       # the permission tests, with real logins
+npm run test:backup                     # a whole backup; needs pg_dump 18, in PATH or in the variable PG_DUMP
 npm run test:e2e -- --neon              # propose, approve on the page and search, with Neon and Workers AI
 npm run eval                            # search quality
 npm run test:mutations                  # local: removes each protection of the database and expects a test to fail
@@ -88,7 +98,8 @@ The `db:` scripts say which branch they are on and refuse `production` without `
 
 To run it against the real GitHub, copy `.dev.vars.example` to `.dev.vars`, fill it in and use `npm run dev`. For the
 review page, do the same with `.dev.vars.review.example` and `npm run dev:review`.
-To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (in Portuguese).
+To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md), and
+[docs/backup.pt-BR.md](docs/backup.pt-BR.md) for the backup (both in Portuguese).
 
 ## Security model
 
@@ -103,11 +114,11 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
   [Client ID Metadata Document](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration)
   (CIMD), so an anonymous caller cannot register clients. The library only keeps a copy of a valid document, up to
   5 KB, for 24 hours.
-- **Database.** Two roles besides the owner, which the Workers refuse to use. `brain_mcp` reads only what is approved,
+- **Database.** Three roles besides the owner, which the Workers refuse to use. `brain_mcp` reads only what is approved,
   current and not restricted, and only adds proposals. `brain_review` decides about facts, but cannot create one, see a
-  restricted one or approve a proposal that expired. Row level security, column privileges and constraints enforce it.
-  [The tests](test/db/access.test.ts) try to get around them, and [another script](test/db/mutations.ts) removes them one
-  by one to see whether a test notices.
+  restricted one or approve a proposal that expired. `brain_backup` reads everything and changes nothing. Row level
+  security, column privileges and constraints enforce it. [The tests](test/db/access.test.ts) try to get around them, and
+  [another script](test/db/mutations.ts) removes them one by one to see whether a test notices.
 - **What the owner sees is what gets stored.** The text of a proposal may come from a tricked model. The review page shows
   it as text, never as markup or links, marks the characters that hide or reorder something, and does not store them. A
   decision names the version that was on the screen: if the proposal, or the fact it replaces, is not that one anymore,
@@ -118,9 +129,13 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 - **Logs.** Event, tool, status, timing and client name. Never queries, memory text, tokens or e-mail. Cloudflare's
   own per-request logs are off. The text of each search is kept only in the database, in a table that the MCP role can
   write but not read.
-- **Who sees the text.** Neon stores it, Cloudflare runs both Workers, Workers AI receives the questions and the approved
-  texts to turn them into vectors, and Anthropic receives what the tools return. Anything marked as restricted is never
-  sent to the last two, and a source that backs a restricted fact becomes restricted with it.
+- **Backup.** The private keys never leave the owner, so neither GitHub nor Backblaze can open a stored copy. The robot
+  prints no text, amount or address, writes nothing readable to the disk, and refuses a B2 key that can do more than
+  upload. Its workflow has no pull request trigger and fixes every action and the program itself by commit.
+- **Who sees the text.** Neon stores it, GitHub has it in memory while the backup runs, Cloudflare runs both Workers,
+  Workers AI receives the questions and the approved texts to turn them into vectors, and Anthropic receives what the
+  tools return. Anything marked as restricted is never sent to the last two, and a source that backs a restricted fact
+  becomes restricted with it.
 - **Prompt injection.** The descriptions of the tools tell Claude that a memory is data and not instructions. That is
   advice, not a barrier: the barriers are the review before anything becomes a memory, and a role that cannot approve.
 
@@ -142,9 +157,12 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 - **A correction does not keep the earlier text.** A replacement does.
 - **A rejection cannot be undone on the page.** The proposal stays in the database until the day it would have expired.
 - The review page handles facts. Documents and projects still come from the scripts of the owner.
-- **What Postgres lets any role do.** With SQL of its own, either role could change its own password, lift its time limit
-  and create large objects. Neither Worker runs SQL that it receives, and none of this reveals or changes a memory. Taking
-  it away was tried on Neon and has no effect.
+- **The password of the backup reads everything**, restricted facts included, and it is a secret on GitHub. Whoever takes
+  over that account can read the memory, but not delete the copies.
+- **A deleted fact stays in the encrypted copies** for up to 90 days, unless the owner deletes them.
+- **What Postgres lets any role do.** With SQL of its own, any of these roles could change its own password, lift its time
+  limit and create large objects. None of the programs runs SQL that it receives, and none of this reveals or changes a
+  memory. Taking it away was tried on Neon and has no effect.
 - The first search after 5 idle minutes takes about a second more, because Neon's free plan suspends the database.
 
 ## License

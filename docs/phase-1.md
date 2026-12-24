@@ -26,13 +26,13 @@ Rules kept by the database itself:
 - Passages exist only after approval, so a proposal has nothing to be found by. When an approved text changes, its old
   embedding goes away with it.
 
-| | Owner | `brain_mcp` (the tools) | `brain_review` (the review page) |
-|---|---|---|---|
-| Used by | Migrations and scripts, from the owner's computer | The MCP Worker | The review Worker |
-| Reads | Everything | Approved, current and not restricted | Facts in any status with their sources, but nothing restricted. No documents, projects or searches |
-| Adds | Everything | Proposals (always `proposed` and `personal`) and usage records | Nothing but passages, through the trigger |
-| Changes | Everything | Nothing | Of a fact: key, kind, title, text, status and the two dates of a decision. Of a passage: its embedding |
-| Deletes | Everything | Nothing | Proposals after they expire, conversations that no fact uses, and passages, which the trigger rebuilds |
+| | Owner | `brain_mcp` (the tools) | `brain_review` (the review page) | `brain_backup` |
+|---|---|---|---|---|
+| Used by | Migrations and scripts, from the owner's computer | The MCP Worker | The review Worker | The daily backup |
+| Reads | Everything | Approved, current and not restricted | Facts in any status with their sources, but nothing restricted. No documents, projects or searches | Everything but the passages, which are rebuilt |
+| Adds | Everything | Proposals (always `proposed` and `personal`) and usage records | Nothing but passages, through the trigger | Nothing |
+| Changes | Everything | Nothing | Of a fact: key, kind, title, text, status and the two dates of a decision. Of a passage: its embedding | Nothing |
+| Deletes | Everything | Nothing | Proposals after they expire, conversations that no fact uses, and passages, which the trigger rebuilds | Nothing |
 
 For `brain_review`, the database also refuses to:
 
@@ -46,8 +46,8 @@ also grants too much on purpose and checks that row level security still holds.
 [test/db/review.test.ts](../test/db/review.test.ts) does the same with the decisions of the review page.
 
 [test/db/mutations.ts](../test/db/mutations.ts) checks those tests. It removes one protection at a time (a policy, one
-condition of a policy, a privilege, a trigger, a constraint) and expects some test to fail. On 2026-12-24 all 229 were noticed, 98
-of them by the exact list of privileges alone.
+condition of a policy, a privilege, a trigger, a constraint) and expects some test to fail. On 2026-12-24 all 297 were noticed,
+147 of them by the exact list of privileges alone.
 
 ## The review page
 
@@ -83,6 +83,42 @@ again.
 
 **Clearing.** Once a day the Worker deletes the proposals that expired, rejected ones included, with their conversations.
 It wakes the database for about five minutes, which is less than 1 of the 100 free compute hours a month.
+
+## The backup
+
+[docs/backup.pt-BR.md](backup.pt-BR.md) says how to set it up and what to do when it fails. These are the reasons.
+
+**`pg_dump`, and only the data.** It takes care of the order of the tables, the generated columns and the counter. The
+schema comes from the migrations, which go inside the encrypted file, because a full copy of a Neon database does not
+bring back every limit: `brain_mcp` could create temporary tables again. The passages stay out. Triggers rebuild them, and
+`npm run db:embed` makes the vectors again.
+
+**`BYPASSRLS` instead of policies.** With a policy for each table, a forgotten one gives an empty table and no error. This
+way, a table that was not granted stops the backup.
+
+**What makes it refuse, or what notices.** Every case but the last has a test:
+
+| Problem | What notices |
+|---|---|
+| A row or a table is missing from the copy | The restored copy is compared with the original: rows and SHA-256 of each table, in the same snapshot that `pg_dump` read |
+| A new table was not granted, or is outside the schema | A permission error, or the list of tables in the catalog |
+| The database is empty | A copy without facts is refused |
+| The migrations are not the ones of this commit | Their names and checksums |
+| The B2 key can read or delete | The list of capabilities that B2 returns at sign-in |
+| The upload is refused or arrives changed | Status, name and SHA-1. Three attempts when it may be temporary |
+| Healthchecks.io does not know the address | It answers 200 anyway, so the text has to be exactly `OK` |
+| The robot does not run at all | Healthchecks.io, which expects a signal every day |
+
+**Post-quantum keys** (`age1pq1...`), because the files are meant to stay secret for long. There are two, and either one
+opens the copies.
+
+**What a stolen password or key gives.** The one of `brain_backup`: the whole memory, to read. The one of B2: uploading and
+hiding files, with 30 days to notice before a hidden one is deleted. The public keys: making a file that opens, which is
+why the log has the SHA-256 of the real ones.
+
+Measured with 67 facts: a file of about 23 KB, and 3 seconds to restore and compare. Tested on Neon with the real
+`pg_dump` 18.7, and against a local imitation of B2 and Healthchecks.io made from their documentation. The real services
+and GitHub Actions had not run it yet on 2026-12-24.
 
 ## Development branches
 
