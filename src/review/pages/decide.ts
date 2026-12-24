@@ -62,7 +62,7 @@ const short = (id: string) => id.slice(0, 8);
 const LABELS: Record<NonNullable<Item['care']>, { icon: Icon; tone: string; text: string }> = {
   evidence: { icon: 'danger', tone: 'risk', text: 'Partes escondidas' },
   hidden: { icon: 'danger', tone: 'risk', text: 'Partes escondidas' },
-  foreign: { icon: 'letters', tone: 'risk', text: 'Letras de outro alfabeto' },
+  foreign: { icon: 'letters', tone: 'risk', text: 'Letras estranhas' },
   conflict: { icon: 'swap', tone: 'change', text: 'Já existe um parecido' },
 };
 
@@ -255,7 +255,7 @@ ${actions(
   }
   if (care === 'foreign') {
     return wrap(
-      html`${notice('risk', 'letters', 'Cuidado com esta', 'As letras marcadas são de outro alfabeto, embora pareçam as nossas. É um jeito comum de imitar sites e nomes.')}${size}${card}
+      html`${notice('risk', 'letters', 'Cuidado com esta', 'As letras ou os sinais marcados não são os comuns, embora pareçam. É um jeito conhecido de imitar sites e nomes.')}${size}${card}
 ${actions(
   minor(editButton, laterButton),
   html`<div class="stack">${rejectButton('no-solid big')}${button('yes-line', 'approve', 'Aprovar mesmo assim', 'yes')}</div>`,

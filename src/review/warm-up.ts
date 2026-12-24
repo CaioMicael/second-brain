@@ -39,8 +39,15 @@ const SAMPLE: Fact = {
 export function warmUpPages(): void {
   const session = { githubUserId: '', formToken: '', since: new Date(0) };
   const counts = { pending: 3, today: 1 };
-  // One of them with something hidden, for the rules that ordinary texts never reach.
-  const proposals = [SAMPLE, { ...SAMPLE, id: 'odd', body: 'a\u200bb' }];
+  // Some with symbols, strange letters, an address and something hidden, for the rules that ordinary texts never reach. V8
+  // compiles an expression for good the second time it is used.
+  const odd = ['é → ✅', 'exemplọ.example', '\u0440', 'a\u200bb'].map((title) => ({
+    ...SAMPLE,
+    title,
+    body: title,
+    quote: title,
+  }));
+  const proposals = [SAMPLE, ...odd, ...odd];
   const made = { ...SAMPLE, moment: '', can_undo: true, replaced: 0, kept: 0 };
   queuePage(
     session,

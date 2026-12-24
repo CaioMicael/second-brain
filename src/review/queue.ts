@@ -1,12 +1,12 @@
 import type { Fact, Related } from './facts';
-import { clean, cleanLine, hasForeign, hasHidden } from './text';
+import { cleanLine, hasForeign, hasHidden, isBlank } from './text';
 
 /**
  * Why a proposal needs more than a yes or a no:
  * - "evidence": the quote or the source, which nobody can edit, is not stored the way it shows, or nothing would be left
  *   of the title or of the text. It can only be rejected.
  * - "hidden": part of the title or of the text does not show.
- * - "foreign": it has letters of other alphabets.
+ * - "foreign": it has letters of other alphabets, or an address with more than the usual letters.
  * - "conflict": there is already a fact about the subject.
  */
 export type Care = 'evidence' | 'hidden' | 'foreign' | 'conflict';
@@ -22,7 +22,7 @@ export const holders = (related: Related[] | null, key: string | null) =>
 
 export function careFor({ title, body, quote, source, related, key }: Fact): Care | null {
   const isAsShown = (text: string | null) => text === null || text === cleanLine(text);
-  if (!isAsShown(quote) || !isAsShown(source) || !cleanLine(title) || !clean(body)) return 'evidence';
+  if (!isAsShown(quote) || !isAsShown(source) || isBlank(title) || isBlank(body)) return 'evidence';
   if (hasHidden(title) || hasHidden(body)) return 'hidden';
   if ([title, body, quote ?? '', source ?? ''].some(hasForeign)) return 'foreign';
   return holders(related, key).length > 0 ? 'conflict' : null;

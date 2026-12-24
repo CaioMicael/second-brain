@@ -160,7 +160,7 @@ describe('one proposal at a time', () => {
     expect(queued(page)).toEqual(['A', 'B', ...hard, ...rest]);
     expect(queued(await fresh.see('/'))).toEqual(queued(page));
     expect(page.text).toContain('Repetida Decisão · Já existe um parecido');
-    expect(page.text).toContain('Cirílico Decisão · Letras de outro alfabeto');
+    expect(page.text).toContain('Cirílico Decisão · Letras estranhas');
     expect(page.text).toContain('Escondido Decisão · Partes escondidas');
     expect(page.text).toContain('Vence antes Decisão · Vence em 3 dias');
     // A decision only takes its own proposal out.
@@ -975,12 +975,58 @@ describe('text from outside', () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem', ...proposal });
     const page = await owner.see(`/?p=${id}`);
-    expect(page.text).toContain('As letras marcadas são de outro alfabeto');
+    expect(page.text).toContain('As letras ou os sinais marcados não são os comuns');
     expect(page.text).not.toContain('partes escondidas');
     expect(page.html).toMatch(/<bdi class="foreign-mark">.*?[\u0410\u0440\u05d0]<\/bdi>/);
     expect(buttons(page)).toEqual(['reject', 'approve']);
     await owner.press(page, 'Aprovar mesmo assim');
     expect(await stored(id)).toMatchObject({ status: 'approved' });
+  });
+
+  it('has the same warning for an address with letters or signs that imitate ours', async () => {
+    const owner = await signedIn();
+    const text = 'O site do banco é nubạnk.com.br e o suporte é ajuda@ıtau.com.br.';
+    const id = await propose({ key: 'site_do_banco', text });
+    const page = await owner.see(`/?p=${id}`);
+    expect(page.text).toContain('As letras ou os sinais marcados não são os comuns');
+    expect(page.html).toMatch(
+      /nub<bdi class="foreign-mark">.*?ạ<\/bdi>nk\.com\.br e o .*?@<bdi .*?ı<\/bdi>tau/,
+    );
+    expect(queued(await owner.see('/all'))).toHaveLength(1);
+    expect((await owner.see('/all')).text).toContain('Letras estranhas');
+    await owner.press(page, 'Aprovar mesmo assim');
+    expect(await stored(id)).toMatchObject({ status: 'approved', body: text });
+  });
+
+  it.each([
+    ...[
+      'nubạnk.com.br',
+      'Nubạnk.Com.Br',
+      'nubank.cọm',
+      'nuba\u0323nk.com',
+      '(nubạnk.xyz)',
+      '“nubạnk.com.br”.',
+    ],
+    ...[
+      'https://nubạnk.com.br/pix',
+      'https://nubank.com.br/ajudạ',
+      'www.maçã.com.br',
+      'itaú.com.br',
+      '👉nubạnk.md',
+    ],
+    ...['ajuda@ḅradesco.com.br', 'mailto:joão@example.com', 'itau\u2011cartoes.com.br', 'nub∆nk.com'],
+    // Signs that pass for the ones of an address, and letters that nobody around here uses, wherever they are.
+    ...[
+      'itau\u2024com',
+      'itau.com.br\u2215pix',
+      'itau.com.br\u2044pix',
+      'ajuda\uff20itau.com',
+      'https\u2236//',
+    ],
+    ...['\u0131tau', '\u017fantander', '\u0138afe'],
+  ])('has the warning in "%s"', (text) => {
+    expect([hasForeign(text), hasForeign(`Um texto → comum. ${text} Fim.`)]).toEqual([true, true]);
+    expect(reveal(text).markup).toContain('<bdi class="foreign-mark">');
   });
 
   it('keeps its warnings when there is also a fact about the subject', async () => {
@@ -997,7 +1043,7 @@ describe('text from outside', () => {
 
     const foreign = await propose({ key: 'canoagem', text: 'A turma começa em \u0458ulho.' });
     const second = await owner.see(`/?p=${foreign}`);
-    expect(second.text).toContain('As letras marcadas são de outro alfabeto');
+    expect(second.text).toContain('As letras ou os sinais marcados não são os comuns');
     const compared = await owner.press(second, 'Aprovar mesmo assim');
     expect(compared.html).toContain('<mark><bdi class="foreign-mark">');
     expect(buttons(compared)).toEqual(['replace', 'keep', 'reject']);
@@ -1008,7 +1054,7 @@ describe('text from outside', () => {
     const id = await propose({ key: 'canoagem' });
     const pasted = { body: 'Escreva para exem\u0440lo.com' };
     const page = await owner.press(await owner.see(`/?p=${id}&edit=1`), 'Aprovar com', pasted);
-    expect(page.text).toContain('As letras marcadas são de outro alfabeto');
+    expect(page.text).toContain('As letras ou os sinais marcados não são os comuns');
     expect(await stored(id)).toMatchObject({ status: 'proposed' });
     const fixed = await owner.press(await owner.press(page, 'Editar'), 'Aprovar com', {
       body: 'exemplo.com',
@@ -1025,6 +1071,11 @@ describe('text from outside', () => {
       '“aspas” ‘simples’ «outras» — travessão – meia-risca … • → ← ✓ ✔︎ ★ № § © ® ™ ≤ ≥ ≠ ∞',
       '❤️ 👩‍🎨 👩🏽‍🎨 🏳️‍🌈 🇧🇷 1️⃣ #️⃣ 〰️ ㊗️ 👨‍👩‍👧‍👦 🧑🏿‍❤️‍💋‍🧑🏻',
       'linha\r\noutra\tcom\u00a0espaços\u2009finos',
+      // Next to an address, or almost one.
+      'Nguyễn Văn Ạnh, de Đà Nẵng, escreveu para nubank.com.br—veja “nubank.com.br”, 👉nubank.com.br👈 e a@b.com…',
+      'Fim da reunião.Depois disso, S.João, Av.Getúlio, D.João VI, n.ºs 3 e 4, V.Exª, a.C., p.ex. ação, U.F.S.C.–Sé',
+      'orçamento.xlsx, relatório.pdf e anotações.md às 10.30h–11h por R$ 1.500,00/mês; @joão; manhã...tarde; às 14:30',
+      'reunião.Depois'.normalize('NFD'),
     ]) {
       expect([text, hasHidden(text), hasForeign(text)]).toEqual([text, false, false]);
       expect(reveal(text).markup).not.toContain('<');
@@ -1043,6 +1094,25 @@ describe('text from outside', () => {
       expect([text, hasForeign(text)]).toEqual([text, true]);
     }
     expect(clean('a\ufe0f\u200d❤️\ufe0f\ufe00 b❤\u200dc')).toBe('a❤️ b❤c');
+  });
+
+  it('has its warnings however long it is, in the list and in the order', async () => {
+    const owner = await signedIn();
+    // Long texts are searched only around what is not common.
+    const long = 'Helena anotou → a queima ✅ de hoje. '.repeat(50);
+    await proposeAll('Comum A', 'Comum B', 'Comum C');
+    for (const [title, odd] of [
+      ['Oculto', 'a\u200bb'],
+      ['Estranho', 'exem\u0440lo'],
+      ['Site', 'nubạnk.com.br'],
+      ['Comprido', '👩‍🎨 e ❤️'],
+    ] as const)
+      await propose({ title, text: `${long}${odd} ${long.slice(0, 90)}`, key: toKey(title) });
+    const page = await owner.see('/');
+    expect(queued(page)).toEqual(['Comum A', 'Comum B', 'Oculto', 'Estranho', 'Site', 'Comum C', 'Comprido']);
+    expect(page.text).toMatch(
+      /Oculto Decisão · Partes escondidas Estranho Decisão · Letras estranhas Site Decisão · Letras/,
+    );
   });
 
   it('cannot pass for the page itself with a quote that closes its quotation marks', async () => {
