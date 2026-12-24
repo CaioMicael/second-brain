@@ -9,7 +9,9 @@ beforeAll(async () => {
 afterAll(() => db.close());
 
 const SOURCE = '00000000-0000-4000-8000-000000000001';
-const FACT = '00000000-0000-4000-8000-00000000000';
+const OTHER_SOURCE = '00000000-0000-4000-8000-000000000002';
+const FACT = '00000000-0000-4000-8000-00000000010';
+const ACT_AS_MCP = ['GRANT brain_mcp TO CURRENT_USER WITH SET TRUE', 'SET LOCAL ROLE brain_mcp'];
 
 interface Options {
   status?: string;
@@ -58,9 +60,77 @@ describe('one approved and current fact per key', () => {
 
   it('refuses a second approved version of a document', async () => {
     const version = `INSERT INTO brain.document (key, version, kind, title, body, status, approved_at)
-                     VALUES ('perfil', 2, 'profile', 'x', 'x', 'approved', now())`;
+                     VALUES ('perfil', 9, 'profile', 'x', 'x', 'approved', now())`;
     await expect(run(version)).rejects.toThrow('one_approved_document_per_key');
   });
+});
+
+describe('the source of a restricted fact', () => {
+  const secret = fact(1);
+  const visible = fact(2, { key: 'outro' });
+  const restrict = `UPDATE brain.fact SET sensitivity = 'restricted' WHERE id = '${FACT}1'`;
+  const release = `UPDATE brain.fact SET sensitivity = 'personal' WHERE id = '${FACT}1'`;
+  const lower = `UPDATE brain.source SET sensitivity = 'personal' WHERE id = '${SOURCE}'`;
+  /** What the MCP role sees of the visible fact, which has the same source: the title of the source, or null. */
+  const seen = (...statements: string[]) =>
+    run(...statements, ...ACT_AS_MCP, `SELECT source FROM brain.memory WHERE id = '${FACT}2'`);
+
+  it('does not come out through another fact', async () => {
+    expect(await seen(secret, visible)).toEqual([{ source: 'teste' }]);
+    expect(await seen(secret, visible, restrict)).toEqual([{ source: null }]);
+    expect(await seen(secret, restrict, visible)).toEqual([{ source: null }]);
+    const born = secret
+      .replace('approved_at,', 'sensitivity, approved_at,')
+      .replace(`'approved',`, `'approved', 'restricted',`);
+    expect(await seen(born, visible)).toEqual([{ source: null }]);
+  });
+
+  it('nor when it is only evidence of the restricted one', async () => {
+    const elsewhere = [
+      `INSERT INTO brain.source (id, kind, title, dated) VALUES ('${OTHER_SOURCE}', 'note', 'outra', now())`,
+      secret.replace(SOURCE, OTHER_SOURCE),
+    ];
+    const link = `INSERT INTO brain.evidence VALUES ('${FACT}1', '${SOURCE}', 'supports')`;
+    expect(await seen(...elsewhere, visible, link)).toEqual([{ source: 'teste' }]);
+    expect(await seen(...elsewhere, visible, link, restrict)).toEqual([{ source: null }]);
+    expect(await seen(...elsewhere, visible, restrict, link)).toEqual([{ source: null }]);
+  });
+
+  it('can only be opened up again after the fact is', async () => {
+    expect(await seen(secret, visible, restrict, lower)).toEqual([{ source: null }]);
+    expect(await seen(secret, visible, restrict, release)).toEqual([{ source: null }]);
+    expect(await seen(secret, visible, restrict, release, lower)).toEqual([{ source: 'teste' }]);
+  });
+});
+
+describe('dates', () => {
+  it('are those of the owner, not of the server', async () => {
+    const [row] = await run(
+      `SELECT brain.local_date('2026-12-24 21:30-03')::text AS evening, brain.local_date('2026-12-25 00:00-03')::text AS midnight`,
+    );
+    expect(row).toEqual({ evening: '2026-12-24', midnight: '2026-12-25' });
+  });
+
+  // These two are 26 hours apart, so at any moment one of them is on another day than Brazil.
+  it.each(['Pacific/Kiritimati', 'Etc/GMT+12'])(
+    'start and end a fact at the right midnight, from %s',
+    async (zone) => {
+      const from = (n: number, start: string, end: string) => [
+        fact(n, { key: `teste_${n}` }),
+        `UPDATE brain.fact SET valid_from = ${start}, valid_to = ${end} WHERE id = '${FACT}${n}'`,
+      ];
+      const rows = await run(
+        `SET LOCAL timezone = '${zone}'`,
+        ...from(1, 'brain.local_date()', 'NULL'),
+        ...from(2, 'brain.local_date() + 1', 'NULL'),
+        ...from(3, 'NULL', 'brain.local_date()'),
+        ...from(4, 'NULL', 'brain.local_date() + 1'),
+        ...ACT_AS_MCP,
+        `SELECT key FROM brain.fact WHERE key LIKE 'teste%' ORDER BY key`,
+      );
+      expect(rows).toEqual([{ key: 'teste_1' }, { key: 'teste_4' }]);
+    },
+  );
 });
 
 describe('passages', () => {
@@ -76,11 +146,20 @@ describe('passages', () => {
     ]);
   });
 
+  it('follow the changes of a project', async () => {
+    const [row] = await db.dryRun(
+      'owner',
+      `UPDATE brain.project SET next_step = 'Um passo novo.' WHERE key = 'loja_online'`,
+      `SELECT passage.body, embedding FROM brain.passage JOIN brain.project ON project.id = project_id WHERE key = 'loja_online'`,
+    );
+    expect(row).toEqual({ body: expect.stringContaining('Próximo passo: Um passo novo.'), embedding: null });
+  });
+
   it('split a document at its headings', async () => {
     const rows = await db.as(
       'owner',
       `SELECT split_part(body, E'\\n', 1) AS first_line FROM brain.passage
-       WHERE document_id = (SELECT id FROM brain.document WHERE key = 'voz_clientes') ORDER BY position`,
+       WHERE document_id = (SELECT id FROM brain.document WHERE key = 'voz_clientes' AND version = 1) ORDER BY position`,
     );
     expect(rows.map(({ first_line }) => first_line)).toEqual([
       '## Tom',

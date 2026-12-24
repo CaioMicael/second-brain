@@ -558,14 +558,17 @@ export const VISIBLE_FACTS: readonly SeedFact[] = [
   },
 ];
 
-/** Must never reach the MCP server. Each one has a word that no other text uses, so a test can look for it. */
+/**
+ * Must never reach the MCP server: one for each reason to hide a fact. The marker is a word that nothing else uses.
+ * It is in the text and in the title of the source, so that a test can look for either.
+ */
 export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
   {
     key: 'tabela_de_precos',
     kind: 'reference',
     title: 'Tabela de preços anterior',
     body: 'Caneca, R$ 80. Prato raso, R$ 98. Valores do catálogo zimbório.',
-    source: 'planilha de custos',
+    source: 'anotação sobre zimbório',
     dated: '2025-10-01',
     status: 'superseded',
     marker: 'zimbório',
@@ -575,7 +578,7 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     kind: 'reference',
     title: 'Ateliê na garagem',
     body: 'O ateliê funciona na garagem de casa, ao lado do quaradouro.',
-    source: 'conversa',
+    source: 'anotação sobre quaradouro',
     dated: '2024-03-01',
     // Approved, but the period ended when the shed was rented.
     valid_from: '2016-05-01',
@@ -587,7 +590,7 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     kind: 'decision',
     title: 'Aulas também às sextas',
     body: 'Haverá uma turma às sextas, com professor convidado, no mezanino.',
-    source: 'planejamento de longo prazo',
+    source: 'anotação sobre mezanino',
     dated: '2026-12-01',
     status: 'proposed',
     marker: 'mezanino',
@@ -597,7 +600,7 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     kind: 'decision',
     title: 'Mudança para o litoral',
     body: 'O ateliê passa a funcionar em uma casa com alpendre no litoral.',
-    source: 'planejamento de longo prazo',
+    source: 'anotação sobre alpendre',
     dated: '2026-12-01',
     // Approved, but it only starts to hold in the future.
     valid_from: '2090-01-01',
@@ -608,7 +611,7 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     kind: 'reference',
     title: 'Faturamento do ateliê',
     body: 'Valor fictício do faturamento, anotado no livro-caixa.',
-    source: 'planilha de custos',
+    source: 'anotação sobre livro-caixa',
     dated: '2026-10-01',
     sensitivity: 'restricted',
     marker: 'livro-caixa',
@@ -618,9 +621,53 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     kind: 'decision',
     title: 'Aceitar um sócio',
     body: 'Helena aceitou um sócio investidor chamado Teobaldo.',
-    source: 'página da internet',
+    source: 'anotação sobre Teobaldo',
     dated: '2026-11-20',
     status: 'rejected',
     marker: 'Teobaldo',
+  },
+];
+
+export interface SeedEvidence {
+  /** Key of the fact. */
+  fact: string;
+  relation: 'supports' | 'contradicts';
+  title: string;
+  excerpt?: string;
+  dated: string;
+  sensitivity?: 'restricted';
+}
+
+/** Second sources of some facts. */
+export const VISIBLE_EVIDENCE: readonly SeedEvidence[] = [
+  { fact: 'forno_principal', relation: 'supports', title: 'nota fiscal do forno', dated: '2026-09-12' },
+  {
+    fact: 'prazo_das_encomendas',
+    relation: 'contradicts',
+    title: 'mensagem a um cliente',
+    excerpt: 'Consigo entregar em quatro semanas.',
+    dated: '2026-09-02',
+  },
+];
+
+export const HIDDEN_EVIDENCE: readonly (SeedEvidence & { marker: string })[] = [
+  {
+    // The fact is visible and this source of it is not.
+    fact: 'forno_principal',
+    relation: 'supports',
+    title: 'extrato da conta',
+    excerpt: 'Valor fictício do extrato.',
+    dated: '2026-09-12',
+    sensitivity: 'restricted',
+    marker: 'extrato',
+  },
+  {
+    // Not marked, but the fact is restricted, so the database has to restrict it.
+    fact: 'faturamento',
+    relation: 'supports',
+    title: 'recibos do escaninho',
+    excerpt: 'Valor fictício do escaninho.',
+    dated: '2026-10-01',
+    marker: 'escaninho',
   },
 ];

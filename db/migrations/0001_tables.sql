@@ -2,13 +2,18 @@
 
 CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 
--- Where a piece of information came from. Never changed: no role is allowed to update it.
+-- The day where the owner lives. The server runs in UTC, where a Brazilian evening is already tomorrow. This is the
+-- only place that knows the time zone: use it instead of current_date.
+CREATE FUNCTION brain.local_date(moment timestamptz DEFAULT now()) RETURNS date LANGUAGE sql STABLE
+  RETURN (moment AT TIME ZONE 'America/Sao_Paulo')::date;
+
+-- Where a piece of information came from. No role is allowed to change it, except how sensitive it is.
 CREATE TABLE brain.source (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind text NOT NULL CHECK (kind IN ('conversation', 'note', 'document', 'message', 'web')),
   title text NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
   excerpt text CHECK (length(excerpt) <= 2000),
-  url text,
+  sensitivity text NOT NULL DEFAULT 'personal' CHECK (sensitivity IN ('public', 'personal', 'restricted')),
   dated date NOT NULL,
   captured_at timestamptz NOT NULL DEFAULT now()
 );
@@ -48,6 +53,26 @@ CREATE TABLE brain.evidence (
   PRIMARY KEY (fact_id, source_id)
 );
 
+-- One source can back several facts. If one of them is restricted, so is the source, or its text would come out
+-- through the others. Runs again when someone lowers a source, and never on its own update, which only raises.
+CREATE FUNCTION brain.restrict_sources() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+  UPDATE brain.source SET sensitivity = 'restricted'
+  WHERE sensitivity <> 'restricted' AND id IN (
+    SELECT source_id FROM brain.fact WHERE sensitivity = 'restricted'
+    UNION
+    SELECT evidence.source_id FROM brain.evidence JOIN brain.fact ON fact.id = fact_id WHERE sensitivity = 'restricted'
+  );
+  RETURN NULL;
+END;
+$$;
+CREATE TRIGGER restrict_sources AFTER INSERT OR UPDATE OF sensitivity, source_id ON brain.fact
+  FOR EACH ROW WHEN (NEW.sensitivity = 'restricted') EXECUTE FUNCTION brain.restrict_sources();
+CREATE TRIGGER restrict_sources AFTER INSERT OR UPDATE ON brain.evidence
+  FOR EACH ROW EXECUTE FUNCTION brain.restrict_sources();
+CREATE TRIGGER restrict_sources AFTER UPDATE OF sensitivity ON brain.source
+  FOR EACH ROW WHEN (OLD.sensitivity = 'restricted') EXECUTE FUNCTION brain.restrict_sources();
+
 -- Whole texts, for when the wording matters: a profile, a style guide, a career history.
 CREATE TABLE brain.document (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -75,7 +100,7 @@ CREATE TABLE brain.project (
   next_step text,
   last_progress text,
   sensitivity text NOT NULL DEFAULT 'personal' CHECK (sensitivity IN ('public', 'personal', 'restricted')),
-  updated_on date NOT NULL DEFAULT current_date
+  updated_on date NOT NULL DEFAULT brain.local_date()
 );
 
 -- What was searched and which memories came back, to learn later what is useful. It holds the text of the
@@ -85,6 +110,5 @@ CREATE TABLE brain.usage (
   used_at timestamptz NOT NULL DEFAULT now(),
   client text,
   queries text[] NOT NULL,
-  returned uuid[] NOT NULL,
-  useful boolean
+  returned uuid[] NOT NULL
 );

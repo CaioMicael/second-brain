@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { HIDDEN_FACTS, VISIBLE_FACTS } from '../../db/seed/facts.ts';
+import { DOCUMENTS, HIDDEN_DOCUMENTS, HIDDEN_PROJECTS, PROJECTS } from '../../db/seed/documents.ts';
+import { HIDDEN_EVIDENCE, HIDDEN_FACTS, VISIBLE_EVIDENCE, VISIBLE_FACTS } from '../../db/seed/facts.ts';
 import { seedId } from '../../db/seed.ts';
 import type { Query } from '../../src/database.ts';
 import { proposeMemory, readMemory } from '../../src/memory.ts';
@@ -12,16 +13,7 @@ let db: Target;
 beforeAll(async () => {
   db = await openTarget();
 }, 60_000);
-afterAll(async () => {
-  // On Neon the rows would stay for the next run.
-  await db.as(
-    'owner',
-    `DELETE FROM brain.fact WHERE title = '${TITLE}'`,
-    `DELETE FROM brain.source WHERE title = 'conversa (test)'`,
-    `DELETE FROM brain.usage WHERE client = 'test'`,
-  );
-  await db.close();
-});
+afterAll(() => db.close());
 
 const codeOf = async (attempt: Promise<unknown>) =>
   attempt.then(
@@ -37,22 +29,47 @@ const approved = VISIBLE_FACTS.find(({ key }) => key === 'forno_principal');
 const approvedId = seedId(`fact ${approved?.key}/${approved?.title}`);
 const sourceId = seedId(`source ${approved?.key}/${approved?.title}`);
 
+const HIDDEN = [...HIDDEN_FACTS, ...HIDDEN_DOCUMENTS, ...HIDDEN_PROJECTS, ...HIDDEN_EVIDENCE];
+const hiddenIds = [
+  ...HIDDEN_FACTS.map(({ key, title }) => seedId(`fact ${key}/${title}`)),
+  ...HIDDEN_DOCUMENTS.map(({ key, version }) => seedId(`document ${key} ${version ?? 1}`)),
+  ...HIDDEN_PROJECTS.map(({ key }) => seedId(`project ${key}`)),
+];
+
 describe('what the MCP role can read', () => {
-  it('sees every approved and current fact, and nothing else', async () => {
-    const rows = await db.as('brain_mcp', 'SELECT key, title FROM brain.fact');
-    const names = (facts: Rows | typeof VISIBLE_FACTS) =>
-      facts.map(({ key, title }) => `${key}: ${title}`).sort();
-    expect(names(rows)).toEqual(names(VISIBLE_FACTS));
+  it.each([
+    ['fact', VISIBLE_FACTS],
+    ['document', DOCUMENTS],
+    ['project', PROJECTS],
+    ['memory', [...VISIBLE_FACTS, ...DOCUMENTS, ...PROJECTS]],
+  ])('sees all that is approved, current and not restricted in brain.%s', async (table, expected) => {
+    const names = (rows: Rows | typeof expected) => rows.map(({ key, title }) => `${key}: ${title}`).sort();
+    expect(names(await db.as('brain_mcp', `SELECT key, title FROM brain.${table}`))).toEqual(names(expected));
+  });
+
+  it('sees the sources of what it sees', async () => {
+    const rows = await db.as('brain_mcp', 'SELECT title FROM brain.source');
+    const expected = [
+      ...VISIBLE_FACTS.map(({ source }) => source),
+      ...VISIBLE_EVIDENCE.map(({ title }) => title),
+    ];
+    expect(rows.map(({ title }) => title).sort()).toEqual(expected.sort());
   });
 
   it.each(['fact', 'source', 'evidence', 'document', 'project', 'passage', 'memory'])(
-    'finds no trace of hidden facts in brain.%s',
+    'finds no trace of anything hidden in brain.%s',
     async (table) => {
       const text = JSON.stringify(await db.as('brain_mcp', `SELECT * FROM brain.${table}`));
       expect(text).toMatch(/^\[\{/);
-      for (const { marker } of HIDDEN_FACTS) expect(text).not.toContain(marker);
+      for (const { marker } of HIDDEN) expect(text).not.toContain(marker);
+      for (const id of hiddenIds) expect(text).not.toContain(id);
     },
   );
+
+  it('reads a fact without the source that is restricted', async () => {
+    const memory = await readMemory(mcp, approvedId);
+    expect(memory?.sources.map(({ title }) => title)).toEqual(['caderno do ateliê', 'nota fiscal do forno']);
+  });
 
   it('finds no trace of them in the statistics that Postgres keeps about each column', async () => {
     await db.as('owner', 'ANALYZE brain.fact');
@@ -61,12 +78,9 @@ describe('what the MCP role can read', () => {
     expect(await db.as('brain_mcp', statistics)).toEqual([]);
   });
 
-  it.each(HIDDEN_FACTS.map((fact) => [fact.marker, fact]))(
-    'cannot read by ID the one about "%s"',
-    async (_, fact) => {
-      expect(await readMemory(mcp, seedId(`fact ${fact.key}/${fact.title}`))).toBeNull();
-    },
-  );
+  it.each(hiddenIds)('cannot read %s by its ID', async (id) => {
+    expect(await readMemory(mcp, id)).toBeNull();
+  });
 
   it.each(['usage', 'migration'])('cannot read brain.%s', async (table) => {
     expect(await codeOf(db.as('brain_mcp', `SELECT * FROM brain.${table}`))).toBe(PERMISSION_DENIED);
@@ -101,6 +115,15 @@ describe('what the MCP role can write', () => {
     });
   });
 
+  it('records a search', async () => {
+    await db.as(
+      'brain_mcp',
+      `INSERT INTO brain.usage (client, queries, returned) VALUES ('test', '{x}', '{}')`,
+    );
+    const rows = await db.as('owner', `SELECT queries FROM brain.usage WHERE client = 'test'`);
+    expect(rows).toEqual([{ queries: ['x'] }]);
+  });
+
   const insertFact = (columns: string, values: string, end = '') =>
     `INSERT INTO brain.fact (title, body, basis, source_id, expires_at${columns})
      VALUES ('${TITLE}', 'x', 'stated', '${sourceId}', now()${values}) ${end}`;
@@ -122,6 +145,10 @@ describe('what the MCP role can write', () => {
     [
       'overwrite with an upsert',
       insertFact(', id', `, '${approvedId}'`, `ON CONFLICT (id) DO UPDATE SET body = 'x'`),
+    ],
+    [
+      'choose the sensitivity of a source',
+      `INSERT INTO brain.source (kind, title, dated, sensitivity) VALUES ('conversation', 'x', now(), 'public')`,
     ],
     ['read a proposal back', insertFact('', '', 'RETURNING *')],
     ['claim that a proposal is documented', insertFact('', '').replace(`'stated'`, `'documented'`)],
@@ -194,11 +221,27 @@ describe('if a migration granted too much by mistake', () => {
 
   it.each([
     ['approved', `'approved', now(), 'personal'`],
+    ['rejected', `'rejected', NULL, 'personal'`],
     ['public', `'proposed', NULL, 'public'`],
+    ['dated as approved', `'proposed', now(), 'personal'`],
   ])('row level security still refuses an insert that is already %s', async (_, values) => {
     const attempt = withGrants(
       `INSERT INTO brain.fact (key, kind, title, body, basis, source_id, expires_at, status, approved_at, sensitivity)
        VALUES ('x', 'decision', '${TITLE}', 'x', 'stated', '${sourceId}', now(), ${values})`,
+    );
+    await expect(attempt).rejects.toThrow('violates row-level security policy');
+  });
+
+  it.each([
+    ['a document', `'document', 'personal'`],
+    ['public', `'conversation', 'public'`],
+  ])('row level security still refuses a source that says it is %s', async (_, values) => {
+    const attempt = db.dryRun(
+      'owner',
+      'GRANT brain_mcp TO CURRENT_USER WITH SET TRUE',
+      'GRANT INSERT ON brain.source TO brain_mcp',
+      'SET LOCAL ROLE brain_mcp',
+      `INSERT INTO brain.source (title, dated, kind, sensitivity) VALUES ('${TITLE}', now(), ${values})`,
     );
     await expect(attempt).rejects.toThrow('violates row-level security policy');
   });
@@ -214,6 +257,14 @@ describe('if a migration granted too much by mistake', () => {
 });
 
 describe('the review role', () => {
+  it('sees every row of every table', async () => {
+    const tables = ['fact', 'source', 'evidence', 'document', 'project', 'passage', 'usage', 'memory'];
+    const counts = `SELECT ${tables.map((table) => `(SELECT count(*)::int FROM brain.${table}) AS ${table}`).join(', ')}`;
+    const [all] = await db.as('owner', counts);
+    expect(Object.values(all ?? {}).every((count) => Number(count) > 0)).toBe(true);
+    expect(await db.as('brain_review', counts)).toEqual([all]);
+  });
+
   it('approves a proposal, which then becomes searchable by its words', async () => {
     const { id } = await propose('teste_de_permissao');
     const rows = await db.as(
@@ -226,7 +277,7 @@ describe('the review role', () => {
   });
 
   it.each([
-    ['change a source', `UPDATE brain.source SET title = 'x'`],
+    ['change the text of a source', `UPDATE brain.source SET title = 'x'`],
     ['delete a source', 'DELETE FROM brain.source'],
     ['delete a fact', 'DELETE FROM brain.fact'],
     ['rewrite the usage record', `UPDATE brain.usage SET queries = '{}'`],
@@ -237,29 +288,73 @@ describe('the review role', () => {
 
 // A new migration that opens a door fails here, even if nobody wrote a test for that door.
 describe('the catalog', () => {
-  it('gives the MCP role exactly these privileges', async () => {
+  /** What a role may do: "table", "table.column", "function()" or "schema name" to its privileges. */
+  const privileges = async (role: string) => {
     const rows = await db.as(
       'owner',
-      `SELECT relname || coalesce('.' || attname, '') AS object, string_agg(privilege_type, ',' ORDER BY privilege_type) AS can
-       FROM (SELECT relname, NULL AS attname, relacl AS acl FROM pg_class WHERE relnamespace = 'brain'::regnamespace
+      `SELECT object, string_agg(privilege_type, ',' ORDER BY privilege_type) AS can
+       FROM (SELECT relname::text AS object, relacl AS acl FROM pg_class WHERE relnamespace = 'brain'::regnamespace
              UNION ALL
-             SELECT relname, attname, attacl FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid
-             WHERE relnamespace = 'brain'::regnamespace) AS object, aclexplode(acl)
-       WHERE grantee = 'brain_mcp'::regrole GROUP BY 1 ORDER BY 1`,
+             SELECT relname || '.' || attname, attacl FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid
+             WHERE relnamespace = 'brain'::regnamespace
+             UNION ALL
+             SELECT proname || '()', proacl FROM pg_proc WHERE pronamespace = 'brain'::regnamespace
+             UNION ALL
+             SELECT 'schema ' || nspname, nspacl FROM pg_namespace) AS object, aclexplode(acl)
+       WHERE grantee = '${role}'::regrole GROUP BY 1`,
     );
-    const inserts = (table: string, columns: string[]) =>
-      columns.map((column) => [`${table}.${column}`, 'INSERT']);
-    expect(Object.fromEntries(rows.map(({ object, can }) => [object, can]))).toEqual(
-      Object.fromEntries([
-        ...['document', 'evidence', 'fact', 'memory', 'passage', 'project', 'source'].map((name) => [
-          name,
-          'SELECT',
-        ]),
-        ...inserts('fact', ['id', 'key', 'kind', 'title', 'body', 'basis', 'source_id', 'expires_at']),
-        ...inserts('source', ['id', 'kind', 'title', 'excerpt', 'dated']),
-        ...inserts('usage', ['client', 'queries', 'returned']),
+    return Object.fromEntries(rows.map(({ object, can }) => [object, can]));
+  };
+  const columns = (table: string, privilege: string, names: string[]) =>
+    Object.fromEntries(names.map((name) => [`${table}.${name}`, privilege]));
+
+  it('gives the MCP role exactly these privileges', async () => {
+    expect(await privileges('brain_mcp')).toEqual({
+      'schema brain': 'USAGE',
+      'local_date()': 'EXECUTE',
+      document: 'SELECT',
+      evidence: 'SELECT',
+      fact: 'SELECT',
+      memory: 'SELECT',
+      passage: 'SELECT',
+      project: 'SELECT',
+      source: 'SELECT',
+      ...columns('fact', 'INSERT', [
+        'id',
+        'key',
+        'kind',
+        'title',
+        'body',
+        'basis',
+        'source_id',
+        'expires_at',
       ]),
-    );
+      ...columns('source', 'INSERT', ['id', 'kind', 'title', 'excerpt', 'dated']),
+      ...columns('usage', 'INSERT', ['client', 'queries', 'returned']),
+    });
+  });
+
+  it('gives the review role exactly these privileges', async () => {
+    expect(await privileges('brain_review')).toEqual({
+      'schema brain': 'USAGE',
+      'local_date()': 'EXECUTE',
+      document: 'INSERT,SELECT,UPDATE',
+      evidence: 'INSERT,SELECT',
+      fact: 'INSERT,SELECT,UPDATE',
+      memory: 'SELECT',
+      passage: 'DELETE,INSERT,SELECT,UPDATE',
+      project: 'INSERT,SELECT,UPDATE',
+      source: 'INSERT,SELECT',
+      'source.sensitivity': 'UPDATE',
+      usage: 'SELECT',
+    });
+  });
+
+  it('limits how long a query of the MCP role can run', async () => {
+    const rows = await db.as('owner', `SELECT rolconfig FROM pg_roles WHERE rolname = 'brain_mcp'`);
+    expect(rows).toEqual([{ rolconfig: ['statement_timeout=10s'] }]);
+    if (ON_NEON)
+      expect(await db.as('brain_mcp', 'SHOW statement_timeout')).toEqual([{ statement_timeout: '10s' }]);
   });
 
   it('gives nothing to everyone', async () => {

@@ -8,7 +8,11 @@ export interface Source {
   date: string;
   relation: 'supports' | 'contradicts';
   quote: string | null;
+  sensitivity: 'public' | 'personal';
 }
+
+/** What a fact rests on: a document, the person's own words, or a conclusion of the model. */
+export type Basis = 'documented' | 'stated' | 'inferred';
 
 export interface Memory {
   id: string;
@@ -17,6 +21,8 @@ export interface Memory {
   kind: string;
   title: string;
   text: string;
+  /** Null for documents and projects. */
+  basis: Basis | null;
   sensitivity: 'public' | 'personal';
   date: string;
   valid_from: string | null;
@@ -27,10 +33,11 @@ export interface Memory {
 /** The whole text of one memory and where it came from, or null if this role cannot see it. */
 export async function readMemory(query: Query, id: string): Promise<Memory | null> {
   const [memory] = await query<Memory>(
-    `SELECT id, type, key, kind, title, body AS text, sensitivity,
+    `SELECT id, type, key, kind, title, body AS text, basis, sensitivity,
             date::text, valid_from::text, valid_to::text,
             (SELECT coalesce(json_agg(json_build_object(
-                      'title', source.title, 'date', source.dated, 'relation', relation, 'quote', excerpt
+                      'title', source.title, 'date', source.dated, 'relation', relation, 'quote', excerpt,
+                      'sensitivity', source.sensitivity
                     ) ORDER BY relation DESC, dated), '[]')
              FROM (SELECT source_id, 'supports' AS relation FROM brain.fact WHERE fact.id = $1
                    UNION SELECT source_id, relation FROM brain.evidence WHERE fact_id = $1) AS link
@@ -53,6 +60,8 @@ export interface SavedProposal {
   id: string;
   status: 'pending';
   expires_at: string;
+  /** The same moment as a date where the owner lives. */
+  expires_on: string;
 }
 
 /**
@@ -66,22 +75,22 @@ export async function proposeMemory(
   client: string,
 ): Promise<SavedProposal> {
   const id = crypto.randomUUID();
-  const now = new Date();
-  const expires = new Date(now.getTime() + PROPOSAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
-  await query(
+  const expires = new Date(Date.now() + PROPOSAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const [saved] = await query<{ expires_on: string }>(
     `WITH origin AS (
        INSERT INTO brain.source (id, kind, title, excerpt, dated)
-       VALUES ($1, 'conversation', $2, $3, $4) ON CONFLICT DO NOTHING
+       VALUES ($1, 'conversation', $2, $3, brain.local_date())
+       -- Only when a retry repeats an insert that had worked, because the ID is new.
+       ON CONFLICT DO NOTHING
+     ), proposal AS (
+       INSERT INTO brain.fact (id, key, kind, title, body, basis, source_id, expires_at)
+       VALUES ($4, $5, $6, $7, $8, $9, $1, $10) ON CONFLICT DO NOTHING
      )
-     INSERT INTO brain.fact (id, key, kind, title, body, basis, source_id, expires_at)
-     VALUES ($5, $6, $7, $8, $9, $10, $1, $11)
-     -- Only when a retry repeats an insert that had worked, because the ID is new.
-     ON CONFLICT DO NOTHING`,
+     SELECT brain.local_date($10::timestamptz)::text AS expires_on`,
     [
       crypto.randomUUID(),
       `conversa (${client})`.slice(0, 200),
       proposal.quote ?? null,
-      now.toISOString().slice(0, 10),
       id,
       proposal.key ?? null,
       proposal.kind ?? null,
@@ -92,5 +101,5 @@ export async function proposeMemory(
       expires,
     ],
   );
-  return { id, status: 'pending', expires_at: expires };
+  return { id, status: 'pending', expires_at: expires, expires_on: saved?.expires_on ?? '' };
 }

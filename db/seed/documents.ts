@@ -6,6 +6,9 @@ export interface SeedDocument {
   title: string;
   /** Markdown. Each heading becomes one searchable passage. */
   body: string;
+  version?: number;
+  sensitivity?: 'public' | 'personal' | 'restricted';
+  status?: 'proposed' | 'approved' | 'rejected' | 'superseded';
 }
 
 export interface SeedProject {
@@ -16,6 +19,7 @@ export interface SeedProject {
   next_step: string;
   last_progress: string;
   updated_on: string;
+  sensitivity?: 'public' | 'personal' | 'restricted';
 }
 
 export const DOCUMENTS: readonly SeedDocument[] = [
@@ -136,5 +140,58 @@ export const PROJECTS: readonly SeedProject[] = [
     last_progress:
       'O grupo juntou os tijolos refratários, mas o terreno escolhido fica perto demais de casas.',
     updated_on: '2026-05-30',
+  },
+];
+
+/** Must never reach the MCP server, like HIDDEN_FACTS. */
+export const HIDDEN_DOCUMENTS: readonly (SeedDocument & { marker: string })[] = [
+  {
+    key: 'contrato_social',
+    kind: 'other',
+    title: 'Contrato social',
+    body: '## Cotas\nTexto fictício sobre o usufruto das cotas.',
+    sensitivity: 'restricted',
+    marker: 'usufruto',
+  },
+  {
+    key: 'voz_clientes',
+    kind: 'style_guide',
+    title: 'Guia de voz: nova versão',
+    body: '## Tom\nTrocar o tom caloroso por um tom solene.',
+    version: 2,
+    status: 'proposed',
+    marker: 'solene',
+  },
+  {
+    key: 'voz_redes',
+    kind: 'style_guide',
+    title: 'Guia de voz: versão com gírias',
+    body: '## Tom\nUsar gírias de estivador.',
+    version: 2,
+    status: 'rejected',
+    marker: 'estivador',
+  },
+  {
+    key: 'roteiro_das_aulas',
+    kind: 'other',
+    title: 'Roteiro antigo das aulas',
+    body: '## Primeira aula\nCopiar um azulejo.',
+    version: 2,
+    status: 'superseded',
+    marker: 'azulejo',
+  },
+];
+
+export const HIDDEN_PROJECTS: readonly (SeedProject & { marker: string })[] = [
+  {
+    key: 'venda_do_atelie',
+    title: 'Projeto: venda do ateliê',
+    state: 'paused',
+    goal: 'Avaliar uma proposta fictícia de um conglomerado.',
+    next_step: 'Responder ao conglomerado.',
+    last_progress: 'Nenhum.',
+    updated_on: '2026-11-30',
+    sensitivity: 'restricted',
+    marker: 'conglomerado',
   },
 ];

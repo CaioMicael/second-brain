@@ -29,7 +29,7 @@ export const QUESTIONS: readonly Question[] = [
     ['Quantas hashtags usar nas publicações?', 'voz_redes'],
     ['O que o aluno precisa levar de material?', 'roteiro_das_aulas'],
   ]),
-  // Shares no word stem with the answer. test/db/questions.test.ts checks it.
+  // Shares no word stem with the answer. test/db/rules.test.ts checks it.
   ...group('paraphrase', 'P', [
     ['Por que ela largou a profissão antiga?', 'carreira_anterior'],
     ['Tem alguma restrição alimentar que eu deva saber antes de cozinhar para ela?', 'presentes_e_comida'],

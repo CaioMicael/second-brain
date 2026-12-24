@@ -45,7 +45,8 @@ async function run(mode: Mode, index: number): Promise<SearchHit[]> {
     embeddings: mode.meaning ? vectors.slice(start, start + mode.versions) : null,
     embeddingModel: EMBEDDING_MODEL,
     limit: 10,
-    client: 'eval',
+    // Leaves no trace in the usage records.
+    client: null,
   });
 }
 

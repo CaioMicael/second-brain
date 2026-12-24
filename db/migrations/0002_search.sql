@@ -14,18 +14,21 @@ ALTER TEXT SEARCH CONFIGURATION brain.portuguese
   WITH brain.portuguese_stop, public.unaccent, pg_catalog.portuguese_stem;
 
 -- Facts, documents and projects in one shape. security_invoker makes the view obey the caller's
--- permissions; without it, the view would read everything as its owner.
+-- permissions; without it, the view would read everything as its owner. A fact whose source the caller cannot see
+-- is still listed, without the source.
 CREATE VIEW brain.memory WITH (security_invoker = true) AS
-  SELECT fact.id, 'fact' AS type, fact.key, fact.kind, fact.title, fact.body, fact.sensitivity,
-         source.dated AS date, source.title AS source, fact.valid_from, fact.valid_to
-  FROM brain.fact JOIN brain.source ON source.id = fact.source_id
+  SELECT fact.id, 'fact' AS type, fact.key, fact.kind, fact.title, fact.body, fact.basis, fact.sensitivity,
+         coalesce(source.dated, brain.local_date(coalesce(fact.approved_at, fact.created_at))) AS date,
+         source.title AS source, fact.valid_from, fact.valid_to
+  FROM brain.fact LEFT JOIN brain.source ON source.id = fact.source_id
   UNION ALL
-  SELECT id, 'document', key, kind, title, body, sensitivity, coalesce(approved_at, created_at)::date, NULL, NULL, NULL
+  SELECT id, 'document', key, kind, title, body, NULL, sensitivity,
+         brain.local_date(coalesce(approved_at, created_at)), NULL, NULL, NULL
   FROM brain.document
   UNION ALL
   SELECT id, 'project', key, state, title,
          concat_ws(E'\n', 'Objetivo: ' || goal, 'Próximo passo: ' || next_step, 'Último avanço: ' || last_progress),
-         sensitivity, updated_on, NULL, NULL, NULL
+         NULL, sensitivity, updated_on, NULL, NULL, NULL
   FROM brain.project;
 
 -- The searchable pieces: one per fact or project, one per section of a document. They exist only after
@@ -71,8 +74,6 @@ BEGIN
   RETURN NULL;
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION brain.refresh_passages() FROM PUBLIC;
-
 CREATE TRIGGER refresh_passages AFTER INSERT OR UPDATE OF title, body, status ON brain.fact
   FOR EACH ROW WHEN (NEW.status = 'approved') EXECUTE FUNCTION brain.refresh_passages();
 CREATE TRIGGER refresh_passages AFTER INSERT OR UPDATE OF title, body, status ON brain.document

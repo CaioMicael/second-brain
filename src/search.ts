@@ -1,4 +1,5 @@
 import type { Query } from './database';
+import type { Basis } from './memory';
 
 export interface SearchHit {
   id: string;
@@ -8,6 +9,7 @@ export interface SearchHit {
   snippet: string;
   date: string;
   source: string | null;
+  basis: Basis | null;
   sensitivity: 'public' | 'personal';
 }
 
@@ -18,8 +20,8 @@ export interface SearchRequest {
   embeddings: string[] | null;
   embeddingModel: string;
   limit: number;
-  /** Who asked, for the usage record. */
-  client: string;
+  /** Who asked, for the usage record. Null leaves the record out. */
+  client: string | null;
 }
 
 /**
@@ -32,7 +34,7 @@ export interface SearchRequest {
  *
  * Row level security already hides whatever is not approved, current and unrestricted.
  */
-const SEARCH = `
+const search = (record: string) => `
 WITH query AS (
   SELECT n, embedding,
          tsvector_to_array(to_tsvector('brain.portuguese', text)) AS lexemes,
@@ -57,16 +59,21 @@ WITH query AS (
   ORDER BY memory_id, score DESC, id
 ), found AS (
   SELECT * FROM best ORDER BY score DESC, memory_id LIMIT $4
-), recorded AS (
-  INSERT INTO brain.usage (client, queries, returned)
-  SELECT $5, $1, coalesce(array_agg(memory_id), '{}') FROM found
-)
-SELECT memory.id, type, key, title, sensitivity, source, date::text,
+)${record}
+SELECT memory.id, type, key, title, basis, sensitivity, source, date::text,
        CASE WHEN length(found.body) > 400 THEN left(found.body, 400) || '…' ELSE found.body END AS snippet
 FROM found JOIN brain.memory ON memory.id = memory_id
 ORDER BY score DESC, memory_id`;
 
+/** Part of the same statement, so that recording does not cost another round trip. */
+const RECORD = `, recorded AS (
+  INSERT INTO brain.usage (client, queries, returned)
+  SELECT $5, $1, coalesce(array_agg(memory_id), '{}') FROM found
+)`;
+
 export function searchMemory(query: Query, request: SearchRequest): Promise<SearchHit[]> {
   const { queries, embeddings, embeddingModel, limit, client } = request;
-  return query<SearchHit>(SEARCH, [queries, embeddings, embeddingModel, limit, client]);
+  const params = [queries, embeddings, embeddingModel, limit];
+  if (client === null) return query<SearchHit>(search(''), params);
+  return query<SearchHit>(search(RECORD), [...params, client]);
 }
