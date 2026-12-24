@@ -1,5 +1,6 @@
 // End-to-end check: `wrangler dev` plus the official MCP client doing discovery, sign-in with a client
-// metadata document (CIMD), PKCE, consent and tool calls over real HTTP, once per protocol generation.
+// metadata document (CIMD), PKCE, consent and tool calls over real HTTP, once per protocol generation. What it proposes
+// is approved on the review page and then searched for.
 //   npm run test:e2e             Postgres in this process, fake embeddings
 //   npm run test:e2e -- --neon   the Neon development branch and the real Workers AI
 import assert from 'node:assert/strict';
@@ -58,30 +59,42 @@ async function waitUntilHealthy(origin: string, child: ChildProcess): Promise<vo
   throw new Error('wrangler dev did not become healthy');
 }
 
-/** Follows the sign-in like a browser: consent page, GitHub, back to the client. Returns the callback's query. */
-async function approve(authorizationUrl: URL, propose: boolean): Promise<URLSearchParams> {
-  const origin = authorizationUrl.origin;
+/** Opens addresses like a browser: keeps the cookies and says where a form comes from. */
+function newBrowser() {
   const cookies = new Map<string, string>();
-  const open = async (url: string, init: RequestInit = {}) => {
-    const cookie = [...cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-    const response = await fetch(url, { ...init, headers: { cookie }, redirect: 'manual' });
+  return async (url: string, form?: URLSearchParams) => {
+    const headers = new Headers({
+      cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+    });
+    if (form) headers.set('origin', new URL(url).origin);
+    const init = form ? { method: 'POST', body: form } : {};
+    const response = await fetch(url, { ...init, headers, redirect: 'manual' });
     for (const line of response.headers.getSetCookie()) {
       const [name = '', value = ''] = line.split(';')[0]?.split(/=(.*)/s) ?? [];
       cookies.set(name, value);
     }
     return response;
   };
+}
 
+/** Plays the user on GitHub, given the response that leads there. Returns the response of the callback. */
+async function passGitHub(open: ReturnType<typeof newBrowser>, origin: string, response: Response) {
+  const location = response.headers.get('location') ?? '';
+  assert(location.startsWith('https://github.com/login/oauth/authorize?'));
+  const fromGitHub = await open(`${origin}/__github?to=${encodeURIComponent(location)}`);
+  return open(fromGitHub.headers.get('location') ?? '');
+}
+
+/** Follows the sign-in like a browser: consent page, GitHub, back to the client. Returns the callback's query. */
+async function approve(authorizationUrl: URL, propose: boolean): Promise<URLSearchParams> {
+  const origin = authorizationUrl.origin;
+  const open = newBrowser();
   const page = await (await open(authorizationUrl.href)).text();
   const handle = /name="handle" value="([^"]+)"/.exec(page)?.[1];
   assert(handle, 'the consent page has a handle');
   const form = new URLSearchParams({ handle, decision: 'approve' });
   if (propose) form.set('propose', 'yes');
-  const toGitHub = await open(`${origin}/authorize`, { method: 'POST', body: form });
-  const location = toGitHub.headers.get('location') ?? '';
-  assert(location.startsWith('https://github.com/login/oauth/authorize?'));
-  const fromGitHub = await open(`${origin}/__github?to=${encodeURIComponent(location)}`);
-  const done = await open(fromGitHub.headers.get('location') ?? '');
+  const done = await passGitHub(open, origin, await open(`${origin}/authorize`, form));
   const result = new URL(done.headers.get('location') ?? '').searchParams;
   assert(result.has('code'), 'the client receives an authorization code');
   return result;
@@ -162,6 +175,7 @@ async function localBackend(): Promise<Backend> {
     args: [
       ...['--var', `FAKE_NEON_URL:http://127.0.0.1:${address.port}/sql`],
       ...['--var', `MCP_DATABASE_URL:${databaseUrl('brain_mcp')}`],
+      ...['--var', `REVIEW_DATABASE_URL:${databaseUrl('brain_review')}`],
     ],
     asOwner: async (sql) => (await database.as('owner', [sql])).rows,
     close: async () => {
@@ -174,8 +188,12 @@ async function localBackend(): Promise<Backend> {
 async function neonBackend(): Promise<Backend> {
   // Refuses production.
   const owner = await connectOwner();
+  const { branch } = ownerTarget();
   return {
-    args: ['--env', 'neon', '--env-file', roleFile('brain_mcp', ownerTarget().branch)],
+    args: [
+      ...['--env', 'neon'],
+      ...['--env-file', roleFile('brain_mcp', branch), '--env-file', roleFile('brain_review', branch)],
+    ],
     asOwner: async (sql) => (await owner.query(sql)).rows,
     close: async () => {
       await removeTestRows(owner);
@@ -189,6 +207,32 @@ const PROPOSAL = {
   text: 'Uma proposta fictícia sobre um zepelim.',
   quote: 'anota o zepelim',
 };
+
+/** Signs in to the review page and approves a proposal with this key, replacing the fact that has it. */
+async function approveProposal(origin: string, id: string, key: string): Promise<void> {
+  const open = newBrowser();
+  assert.equal((await open(`${origin}/`)).status, 401);
+  assert.equal((await passGitHub(open, origin, await open(`${origin}/login`))).status, 200);
+  assert.match(await (await open(`${origin}/`)).text(), new RegExp(`href="/proposals/${id}"`));
+
+  const address = `${origin}/proposals/${id}`;
+  const decide = async (action: string, page: string) => {
+    const form = new URLSearchParams({
+      action,
+      title: PROPOSAL.title,
+      body: PROPOSAL.text,
+      kind: 'decision',
+      key,
+    });
+    for (const [, name = '', value = ''] of page.matchAll(/name="(token|seen|replaces)" value="([^"]+)"/g)) {
+      form.append(name, value);
+    }
+    return open(address, form);
+  };
+  let decided = await decide('approve', await (await open(address)).text());
+  if (decided.status === 409) decided = await decide('replace', await decided.text());
+  assert.equal(decided.status, 303);
+}
 
 async function scenario(origin: string, mode: 'legacy' | { pin: string }, backend: Backend): Promise<void> {
   const provider = new MemoryProvider();
@@ -240,8 +284,16 @@ async function scenario(origin: string, mode: 'legacy' | { pin: string }, backen
     { title: PROPOSAL.title, status: 'proposed' },
   ]);
 
-  assert.doesNotMatch(JSON.stringify(await search(['zepelim', 'teste e2e'])), /zepelim/);
+  const waiting = await search(['zepelim', 'teste e2e']);
+  assert(!waiting.results.some((result) => result.id === id));
   assert((await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
+
+  await approveProposal(origin.replace('localhost', '127.0.0.1'), id, 'zepelim');
+  // No word in common, so the page also gave it an embedding. In the second round this one replaced the first.
+  const approved = await search(['dirigível']);
+  assert.equal(approved.results.filter(({ key }) => key === 'zepelim').length, 1);
+  assert(approved.results.some((result) => result.id === id));
+  assert(!(await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
   console.log(`ok  protocol ${client.getNegotiatedProtocolVersion()}`);
   await client.close();
 }

@@ -1,7 +1,9 @@
-// Test-only entry point: the real Worker, with GitHub and the MCP client's metadata document faked.
-// The deployed Worker (src/index.ts) has no switch that can redirect sign-in or the database elsewhere.
-import type { Env } from '../../src/config';
-import worker from '../../src/index';
+// Test-only entry point: the two real Workers, with GitHub and the MCP client's metadata document faked. They share
+// one process to save memory: the MCP server answers at localhost and the review page at 127.0.0.1.
+// The deployed Workers have no switch that can redirect sign-in or the database elsewhere.
+import type { Env, ReviewEnv } from '../../src/config';
+import mcp from '../../src/index';
+import review from '../../src/review/index';
 import { DATABASE_HOST } from '../support/database-url';
 import { fakeAi } from '../support/fake-ai';
 import { FakeGitHub } from '../support/fake-github';
@@ -39,8 +41,14 @@ export default {
     if (url.pathname === '/__github') {
       return Response.redirect(github.authorize(url.searchParams.get('to') ?? '', OWNER_ID));
     }
-    if (!env.FAKE_NEON_URL) return worker.fetch(request, env, ctx);
-    fakeNeonUrl = env.FAKE_NEON_URL;
-    return worker.fetch(request, { ...env, AI: fakeAi as unknown as Ai }, ctx);
+    const { FAKE_NEON_URL, MCP_DATABASE_URL, REVIEW_DATABASE_URL, ...shared } = env;
+    if (FAKE_NEON_URL) {
+      fakeNeonUrl = FAKE_NEON_URL;
+      shared.AI = fakeAi as unknown as Ai;
+    }
+    // Each one gets its own database address and not the other's, as when deployed.
+    return url.hostname === '127.0.0.1'
+      ? review.fetch(request, { ...shared, REVIEW_DATABASE_URL })
+      : mcp.fetch(request, { ...shared, MCP_DATABASE_URL }, ctx);
   },
-} satisfies ExportedHandler<Env & LocalDatabase>;
+} satisfies ExportedHandler<Env & ReviewEnv & LocalDatabase>;
