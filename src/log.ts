@@ -10,6 +10,7 @@ type Event =
   | 'mcp_request'
   | 'storage_error'
   | 'database_error'
+  | 'usage_not_recorded'
   | 'embedding_failed';
 
 type Fields = Record<string, unknown>;

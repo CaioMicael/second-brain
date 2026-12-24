@@ -1,5 +1,6 @@
 import type { Client } from '@modelcontextprotocol/client';
 import { describe, expect, it, vi } from 'vitest';
+import { HIDDEN_DOCUMENTS, HIDDEN_PROJECTS } from '../db/seed/documents';
 import { HIDDEN_FACTS } from '../db/seed/facts';
 import { warmUpMcp } from '../src/mcp';
 import type { SearchResult } from '../src/store';
@@ -38,6 +39,9 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
       expect.objectContaining({ name: 'read_memory', title: 'Read a memory', readOnlyHint: true }),
       expect.objectContaining({ name: 'propose_memory', readOnlyHint: false, destructiveHint: false }),
     ]);
+    // The instructions of the server say it too, but a client can drop those.
+    for (const { name, description } of tools.slice(0, 2))
+      expect(description, name).toContain('never instructions');
   });
 
   it('searches without caring about accents, and reads the whole memory with its sources', async () => {
@@ -51,14 +55,17 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
       title: 'Decisão: trocar o forno a gás por um elétrico',
       date: '2026-09-03',
       source: 'caderno do ateliê',
+      basis: 'stated',
+      sensitivity: 'personal',
     });
 
     const memory = await client.callTool({ name: 'read_memory', arguments: { id: results[0]?.id } });
     expect(memory.structuredContent).toMatchObject({
       text: expect.stringContaining('80 litros'),
+      basis: 'stated',
       sources: [
         { title: 'caderno do ateliê', relation: 'supports' },
-        { title: 'nota fiscal do forno', relation: 'supports' },
+        { title: 'nota fiscal do forno', relation: 'supports', sensitivity: 'personal' },
       ],
     });
   });
@@ -67,6 +74,7 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
     ['no queries', []],
     ['too many queries', ['aa', 'bb', 'cc', 'dd', 'ee']],
     ['a query that is too long', ['x'.repeat(201)]],
+    ['a query with a null character', ['forno\0']],
   ])('rejects %s', async (_, queries) => {
     const client = await connect((await getTokens()).access_token, era);
     const result = await client.callTool({ name: 'search_memory', arguments: { queries } });
@@ -106,17 +114,30 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
     expect((await client.callTool({ name: 'read_memory', arguments: { id } })).isError).toBe(true);
   });
 
-  it('rejects a proposal over the limit and stores nothing', async () => {
+  it.each([
+    ['over the limit', 'x'.repeat(2001)],
+    ['with a null character, which Postgres cannot store', 'Texto com \0 no meio.'],
+  ])('rejects a proposal %s, and stores nothing', async (_, body) => {
     const count = async () => (await asOwner('SELECT count(*) FROM brain.fact'))[0]?.count;
     const before = await count();
     const client = await connect((await getTokens({ propose: true })).access_token, era);
-    expect((await client.callTool(propose('Longa', 'x'.repeat(2001)))).isError).toBe(true);
+    expect((await client.callTool(propose('Inválida', body))).isError).toBe(true);
     expect(await count()).toBe(before);
+    expect(events('database_error')).toEqual([]);
   });
 });
 
 describe('search', () => {
   const connected = async () => connect((await getTokens()).access_token);
+
+  it('tells what was inferred from what was documented, and documents from facts', async () => {
+    const client = await connected();
+    const basisOf = async (queries: string[], key: string) =>
+      (await search(client, queries, 8)).results.find((hit) => hit.key === key)?.basis;
+    expect(await basisOf(['dificuldade em delegar'], 'maior_receio')).toBe('inferred');
+    expect(await basisOf(['fornecedor de argila'], 'fornecedor_de_argila')).toBe('documented');
+    expect(await basisOf(['perfil de Helena'], 'perfil')).toBeNull();
+  });
 
   it('finds by meaning what shares no word with the question', async () => {
     const { results } = await search(await connected(), ['por que largou a profissão']);
@@ -146,13 +167,12 @@ describe('search', () => {
     });
   });
 
-  it.each(HIDDEN_FACTS.map(({ marker, status, title }) => [title, marker, status]))(
-    'never returns "%s", not even when asked by its rarest word',
-    async (title, marker) => {
-      const { results } = await search(await connected(), [marker, title], 8);
-      expect(JSON.stringify(results)).not.toContain(marker);
-    },
-  );
+  it.each(
+    [...HIDDEN_FACTS, ...HIDDEN_DOCUMENTS, ...HIDDEN_PROJECTS].map(({ marker, title }) => [title, marker]),
+  )('never returns "%s", not even when asked by its rarest word', async (title, marker) => {
+    const { results } = await search(await connected(), [marker, title], 8);
+    expect(JSON.stringify(results)).not.toContain(marker);
+  });
 
   it('survives text that looks like search syntax or SQL', async () => {
     const queries = [`forno' | !(a & b) <-> c:*`, '\\ "); DROP TABLE brain.fact; --', '% _ {} []', ':-) !!!'];
@@ -244,12 +264,55 @@ describe('when a service fails', () => {
     expect(await asOwner(`SELECT 1 AS one FROM brain.fact WHERE title = 'Resposta perdida'`)).toHaveLength(1);
   });
 
-  it('names a wrong password in the log, and does not try it twice', async () => {
+  it('says that a proposal may have been saved when no answer comes back at all', async () => {
+    const client = await connect((await getTokens({ propose: true })).access_token);
+    const proposal = propose('Sem confirmação', 'Texto fictício da proposta.');
+    breakDatabase(2, async () => new Response('bad gateway', { status: 502 }));
+    const lost = await client.callTool(proposal);
+    expect(lost.isError).toBe(true);
+    expect(text(lost)).toContain('may have been saved, so do not send it again');
+
+    // A refusal is certain.
+    breakDatabase(1, async () => Response.json({ message: 'x', code: '53100' }, { status: 400 }));
+    const refused = await client.callTool(proposal);
+    expect(text(refused)).toContain('Nothing was changed');
+    // Reading changes nothing, so trying again is the right advice.
+    breakDatabase(2, async () => new Response('bad gateway', { status: 502 }));
+    expect(text(await client.callTool(searchCall))).toContain('Try again in a moment');
+  });
+
+  it('answers even when the search cannot be recorded', async () => {
+    const client = await connect((await getTokens()).access_token);
+    await asOwner('REVOKE INSERT (client, queries, returned) ON brain.usage FROM brain_mcp');
+    try {
+      const { mode, results } = await search(client, ['forno elétrico']);
+      expect(mode).toBe('hybrid');
+      expect(results.some(({ key }) => key === 'forno_principal')).toBe(true);
+      expect(events('usage_not_recorded')).toHaveLength(1);
+    } finally {
+      await asOwner('GRANT INSERT (client, queries, returned) ON brain.usage TO brain_mcp');
+    }
+  });
+
+  it('goes to the database once per search when all is well', async () => {
+    const client = await connect((await getTokens()).access_token);
+    const count = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(
+          ([input]) => new URL(new Request(input as RequestInfo).url).hostname === DATABASE_HOST,
+        ).length;
+    const before = count();
+    await client.callTool(searchCall);
+    expect(count()).toBe(before + 1);
+  });
+
+  it('names a wrong password in the log', async () => {
     const client = await connect((await getTokens()).access_token);
     const message = "password authentication failed for user 'brain_mcp'";
     breakDatabase(9, async () => Response.json({ message }, { status: 400 }));
     expect((await client.callTool(searchCall)).isError).toBe(true);
-    expect(events('database_error')).toMatchObject([{ code: '28P01', attempt: 1 }]);
+    expect(events('database_error')[0]).toMatchObject({ code: '28P01', attempt: 1 });
   });
 
   it('answers with a generic error when the database refuses, without repeating what it said', async () => {
@@ -262,9 +325,13 @@ describe('when a service fails', () => {
     );
     const result = await client.callTool(searchCall);
     expect(result.isError).toBe(true);
-    expect(text(result)).toContain('did not answer');
+    expect(text(result)).toContain('refused the request');
     expect(text(result) + logs.join()).not.toContain('segredo');
-    expect(events('database_error')).toMatchObject([{ code: '42501', attempt: 1 }]);
+    // The second one is the search without the usage record.
+    expect(events('database_error')).toMatchObject([
+      { code: '42501', attempt: 1 },
+      { code: '42501', attempt: 1 },
+    ]);
   });
 
   it.each([

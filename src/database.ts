@@ -9,7 +9,20 @@ const ROLE = 'brain_mcp';
 const TIMEOUT_MS = 10_000;
 
 /** What the MCP client is told. The original error can quote stored text, so it stays out of here. */
-export class DatabaseError extends Error {}
+export class DatabaseError extends Error {
+  constructor(
+    /** The database answered, and said no. */
+    readonly refused: boolean,
+    /** An answer was lost on the way, so a write may have worked. */
+    readonly uncertain: boolean,
+  ) {
+    super(
+      uncertain
+        ? 'The memory database did not answer. Try again in a moment.'
+        : 'The memory database refused the request. Nothing was changed.',
+    );
+  }
+}
 
 /**
  * Returns null unless the secret holds a connection string for the limited role. The owner's string would
@@ -25,6 +38,7 @@ export function checkDatabaseUrl(secret: string | undefined): string | null {
 export function openDatabase(url: string): Query {
   const sql = neon(url);
   return async <Row>(text: string, params: unknown[]) => {
+    let lost = false;
     for (let attempt = 1; ; attempt++) {
       try {
         const signal = AbortSignal.timeout(TIMEOUT_MS);
@@ -32,9 +46,10 @@ export function openDatabase(url: string): Query {
       } catch (error) {
         const code = errorCode(error);
         log('database_error', { code, attempt });
+        if (!isConnectionProblem(code)) throw new DatabaseError(true, lost);
         // The free plan suspends an idle database. Waking it takes a moment and can fail the first time.
-        if (attempt < 2 && isConnectionProblem(code)) continue;
-        throw new DatabaseError('The memory database did not answer. Try again in a moment.');
+        lost = true;
+        if (attempt === 2) throw new DatabaseError(false, true);
       }
     }
   };

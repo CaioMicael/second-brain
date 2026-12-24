@@ -6,6 +6,8 @@ import { type Memory, type Proposal, proposeMemory, readMemory, type SavedPropos
 import { type SearchHit, searchMemory } from './search';
 
 const EMBEDDING_TIMEOUT_MS = 4_000;
+const MAYBE_SAVED =
+  'The memory database did not confirm. The proposal may have been saved, so do not send it again: tell the user to look for it in the pending proposals first.';
 
 export interface SearchResult {
   /** "words_only" when the embedding model failed. */
@@ -25,23 +27,27 @@ export function openStore(env: Env, client: string): Store {
   const url = checkDatabaseUrl(env.MCP_DATABASE_URL);
   if (!url) {
     log('database_error', { code: 'not_configured' });
-    throw new DatabaseError('The memory database is not configured yet.');
+    throw new Error('The memory database is not configured yet.');
   }
   const query = openDatabase(url);
   return {
     async search(queries, limit) {
       const embeddings = await embedQueries(env.AI, queries);
-      const results = await searchMemory(query, {
-        queries,
-        embeddings,
-        embeddingModel: EMBEDDING_MODEL,
-        limit,
-        client,
+      const request = { queries, embeddings, embeddingModel: EMBEDDING_MODEL, limit };
+      const results = await searchMemory(query, { ...request, client }).catch((error) => {
+        if (!(error instanceof DatabaseError && error.refused)) throw error;
+        // Writing the record may be what was refused, for example when the storage is full. The answer matters more.
+        log('usage_not_recorded');
+        return searchMemory(query, { ...request, client: null });
       });
       return { mode: embeddings ? 'hybrid' : 'words_only', results };
     },
     read: (id) => readMemory(query, id),
-    propose: (proposal) => proposeMemory(query, proposal, client),
+    propose: (proposal) =>
+      proposeMemory(query, proposal, client).catch((error) => {
+        if (!(error instanceof DatabaseError && error.uncertain)) throw error;
+        throw new Error(MAYBE_SAVED);
+      }),
   };
 }
 
