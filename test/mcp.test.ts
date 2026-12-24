@@ -178,7 +178,11 @@ describe('when a service fails', () => {
   const searchCall = { name: 'search_memory', arguments: { queries: ['forno elétrico'] } };
 
   it.each([
-    ['fails', async () => Promise.reject(new Error('4006: you have used up your daily free allocation'))],
+    [
+      'has no quota left',
+      async () =>
+        Promise.reject(new Error('3036: You have used up your daily free allocation of 10,000 neurons.')),
+    ],
     ['answers something else', async () => ({ data: [[1, 2, 3]] })],
   ])('searches by words only, and says so, when Workers AI %s', async (_, run) => {
     vi.spyOn(env.AI, 'run').mockImplementation(run as never);
@@ -238,6 +242,14 @@ describe('when a service fails', () => {
     ).toBeFalsy();
     expect(lost).toBe(true);
     expect(await asOwner(`SELECT 1 AS one FROM brain.fact WHERE title = 'Resposta perdida'`)).toHaveLength(1);
+  });
+
+  it('names a wrong password in the log, and does not try it twice', async () => {
+    const client = await connect((await getTokens()).access_token);
+    const message = "password authentication failed for user 'brain_mcp'";
+    breakDatabase(9, async () => Response.json({ message }, { status: 400 }));
+    expect((await client.callTool(searchCall)).isError).toBe(true);
+    expect(events('database_error')).toMatchObject([{ code: '28P01', attempt: 1 }]);
   });
 
   it('answers with a generic error when the database refuses, without repeating what it said', async () => {

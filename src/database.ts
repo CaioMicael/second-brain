@@ -50,6 +50,8 @@ export function warmUpDatabase(): Promise<unknown> {
 function errorCode(error: unknown): string {
   const { code, message } = error as { code?: unknown; message?: unknown };
   if (typeof code === 'string' && code) return code;
+  // Neon's proxy checks the password itself and leaves the code out.
+  if (/password authentication failed/.test(String(message))) return '28P01';
   const status = /HTTP status (\d{3})/.exec(String(message))?.[1];
   return status ? `http_${status}` : 'unreachable';
 }

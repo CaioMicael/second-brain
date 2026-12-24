@@ -57,8 +57,9 @@ async function embedQueries(ai: Ai, queries: string[]): Promise<string[] | null>
     return await Promise.race([run, timeout]);
   } catch (error) {
     const { name, message } = error as Error;
-    // Cloudflare starts the message with a number: 4006 is the end of the daily free quota.
-    log('embedding_failed', { reason: name, code: /^(?:\w+: )?(\d{4}):/.exec(message)?.[1] });
+    // Cloudflare starts the message with a number, and 3036 means that the daily free quota is gone:
+    // https://developers.cloudflare.com/workers-ai/platform/errors/
+    log('embedding_failed', { reason: name, code: /^(\d{4}):/.exec(message)?.[1] });
     return null;
   }
 }
