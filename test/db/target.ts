@@ -29,9 +29,10 @@ export async function openTarget(): Promise<Target> {
   const connections = {
     // Refuses production.
     owner: await connectOwner(),
-    // Real logins, with the passwords that the Worker and the review page would use.
+    // Real logins, with the passwords that the Workers and the backup would use.
     brain_mcp: await connect(roleUrl('brain_mcp')),
     brain_review: await connect(roleUrl('brain_review')),
+    brain_backup: await connect(roleUrl('brain_backup')),
   };
   await migrate(connections.owner);
   await seed(connections.owner);

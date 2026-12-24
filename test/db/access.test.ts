@@ -341,6 +341,63 @@ describe('what the review role can write', () => {
   });
 });
 
+describe('what the backup role can do', () => {
+  // The rows that everyone else is kept away from are the ones that would be missed only on the day of the disaster.
+  it.each(['source', 'fact', 'evidence', 'document', 'project', 'usage', 'migration'])(
+    'reads every row of brain.%s',
+    async (table) => {
+      await db.as(
+        'brain_mcp',
+        `INSERT INTO brain.usage (client, queries, returned) VALUES ('test', '{x}', '{}')`,
+      );
+      const all = `SELECT to_jsonb(stored.*)::text AS row FROM brain.${table} AS stored ORDER BY 1`;
+      const rows = await db.as('brain_backup', all);
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows).toEqual(await db.as('owner', all));
+    },
+  );
+
+  it('reads every table, also one that a future migration adds, except the one that is rebuilt', async () => {
+    const rows = await db.as(
+      'owner',
+      `SELECT relname FROM pg_class WHERE relnamespace = 'brain'::regnamespace AND relkind IN ('r', 'p', 'S')
+         AND NOT has_table_privilege('brain_backup', oid, 'SELECT') ORDER BY 1`,
+    );
+    expect(rows).toEqual([{ relname: 'passage' }, { relname: 'passage_id_seq' }]);
+  });
+
+  it.each([
+    ['add a source', `INSERT INTO brain.source (kind, title, dated) VALUES ('note', 'x', now())`],
+    [
+      'propose a fact',
+      `INSERT INTO brain.fact (title, body, basis, source_id, expires_at) VALUES ('x', 'x', 'stated', '${sourceId}', now())`,
+    ],
+    ['edit a fact', `UPDATE brain.fact SET body = 'x'`],
+    ['delete a fact', 'DELETE FROM brain.fact'],
+    ['empty the table', 'TRUNCATE brain.fact CASCADE'],
+    ['lock a fact', 'SELECT * FROM brain.fact FOR UPDATE'],
+    ['edit a document', `UPDATE brain.document SET body = 'x'`],
+    ['edit a project', `UPDATE brain.project SET next_step = 'x'`],
+    ['erase the usage record', 'DELETE FROM brain.usage'],
+    ['restart a counter', `SELECT setval('brain.usage_id_seq', 1)`],
+    ['pretend that a migration ran', `INSERT INTO brain.migration VALUES ('x', 'x')`],
+    ['read what is rebuilt', 'SELECT * FROM brain.passage'],
+    ['become the review page', 'SET ROLE brain_review'],
+    ['join the review page', 'GRANT brain_review TO brain_backup'],
+    ['turn row level security off for everyone', 'ALTER TABLE brain.fact DISABLE ROW LEVEL SECURITY'],
+    ['disable a trigger', 'ALTER TABLE brain.fact DISABLE TRIGGER ALL'],
+    ['create a table in the schema', 'CREATE TABLE brain.x (id int)'],
+    ['create a table', 'CREATE TABLE public.x (id int)'],
+    ['create a temporary table', 'CREATE TEMP TABLE x (id int)'],
+    ['create a schema', 'CREATE SCHEMA x'],
+    ['create a role', 'CREATE ROLE x'],
+    ['read a file on the server', `SELECT pg_read_file('/etc/passwd')`],
+    ['run a program on the server', `COPY (SELECT 1) TO PROGRAM 'true'`],
+  ])('cannot %s', async (_, sql) => {
+    expect(await codeOf(db.dryRun('brain_backup', sql))).toBe(PERMISSION_DENIED);
+  });
+});
+
 // A new migration that opens a door fails here, even if nobody wrote a test for that door.
 describe('the catalog', () => {
   /** What a role may do: "table", "table.column", "function()" or "schema name" to its privileges. */
@@ -414,6 +471,20 @@ describe('the catalog', () => {
     });
   });
 
+  it('gives the backup role exactly these privileges', async () => {
+    expect(await privileges('brain_backup')).toEqual({
+      'schema brain': 'USAGE',
+      document: 'SELECT',
+      evidence: 'SELECT',
+      fact: 'SELECT',
+      migration: 'SELECT',
+      project: 'SELECT',
+      source: 'SELECT',
+      usage: 'SELECT',
+      usage_id_seq: 'SELECT',
+    });
+  });
+
   it.each(['brain_mcp', 'brain_review'] as const)('limits how long a query of %s can run', async (role) => {
     const rows = await db.as('owner', `SELECT rolconfig FROM pg_roles WHERE rolname = '${role}'`);
     expect(rows).toEqual([{ rolconfig: ['statement_timeout=10s'] }]);
@@ -431,17 +502,19 @@ describe('the catalog', () => {
     expect(rows).toEqual([]);
   });
 
-  it('gives neither role special powers or memberships', async () => {
+  it('gives no role memberships or special powers, except that the backup skips row level security', async () => {
     const rows = await db.as(
       'owner',
-      `SELECT rolname, rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication AS powers,
+      `SELECT rolname, rolbypassrls, rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication AS powers,
               (SELECT count(*)::int FROM pg_auth_members WHERE member = pg_roles.oid) AS memberships,
               (SELECT count(*)::int FROM pg_shdepend WHERE refobjid = pg_roles.oid AND deptype = 'o') AS owns
        FROM pg_roles WHERE rolname LIKE 'brain%' ORDER BY 1`,
     );
+    const nothing = { powers: false, memberships: 0, owns: 0 };
     expect(rows).toEqual([
-      { rolname: 'brain_mcp', powers: false, memberships: 0, owns: 0 },
-      { rolname: 'brain_review', powers: false, memberships: 0, owns: 0 },
+      { rolname: 'brain_backup', rolbypassrls: true, ...nothing },
+      { rolname: 'brain_mcp', rolbypassrls: false, ...nothing },
+      { rolname: 'brain_review', rolbypassrls: false, ...nothing },
     ]);
   });
 

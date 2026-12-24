@@ -1,18 +1,17 @@
 // A database for the tests: PGlite (Postgres compiled to WebAssembly) in memory, with the same migrations and
 // fictional data as Neon.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { PGlite, type Results } from '@electric-sql/pglite';
-import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist';
-import { unaccent } from '@electric-sql/pglite/contrib/unaccent';
-import { vector } from '@electric-sql/pglite-pgvector';
+import type { PGlite, Results } from '@electric-sql/pglite';
 import type { Database } from '../../db/connect.ts';
 import { migrate } from '../../db/migrate.ts';
+import { openPglite } from '../../db/pglite.ts';
 import { seed } from '../../db/seed.ts';
 import { fakeEmbedding } from './fake-ai.ts';
 
-export type Role = 'brain_mcp' | 'brain_review' | 'owner';
+export type Role = 'brain_mcp' | 'brain_review' | 'brain_backup' | 'owner';
 
 export interface TestDatabase extends Database {
+  pglite: PGlite;
   close(): Promise<void>;
   /** Runs statements in one transaction, as someone who logged in with that role. Returns the last result. */
   as(
@@ -28,12 +27,9 @@ const asText = new Proxy({}, { get: () => String });
 
 /** Postgres with the migrations and no data. Creating it takes seconds, so mutations.ts does that once and saves it. */
 async function openEmpty(): Promise<PGlite> {
-  const extensions = { btree_gist, unaccent, vector };
   const { TEST_SNAPSHOT } = process.env;
-  if (TEST_SNAPSHOT) {
-    return PGlite.create({ extensions, loadDataDir: new Blob([readFileSync(TEST_SNAPSHOT)]) });
-  }
-  const db = await PGlite.create({ extensions });
+  if (TEST_SNAPSHOT) return openPglite({ loadDataDir: new Blob([readFileSync(TEST_SNAPSHOT)]) });
+  const db = await openPglite();
   await migrate({ exec: (sql) => db.exec(sql), query: (sql, params) => db.query(sql, params) });
   return db;
 }
@@ -66,6 +62,7 @@ export async function openTestDatabase(): Promise<TestDatabase> {
 
   return {
     ...database,
+    pglite: db,
     close: () => db.close(),
     as: (role, statements, { raw = false, undo = false } = {}) =>
       db.transaction(async (transaction) => {

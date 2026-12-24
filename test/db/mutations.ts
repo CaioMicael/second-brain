@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createVitest, type TestSpecification, type Vitest } from 'vitest/node';
 import { openTestDatabase, saveSnapshot } from '../support/database.ts';
 
+const ROLES = ['brain_mcp', 'brain_review', 'brain_backup'];
 const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
 
 const CURRENT = 'daterange(valid_from, valid_to) @> brain.local_date()';
@@ -107,10 +108,16 @@ const WRITTEN: [name: string, sql: string][] = [
   ...['brain_mcp', 'brain_review'].flatMap((role): [string, string][] => [
     [`role: ${role} has no time limit`, `ALTER ROLE ${role} RESET statement_timeout`],
     [`role: ${role} skips row level security`, `ALTER ROLE ${role} BYPASSRLS`],
-    [`role: ${role} creates roles`, `ALTER ROLE ${role} CREATEROLE`],
   ]),
+  ...ROLES.map((role): [string, string] => [`role: ${role} creates roles`, `ALTER ROLE ${role} CREATEROLE`]),
+  ['role: brain_backup sees what the policies let through', 'ALTER ROLE brain_backup NOBYPASSRLS'],
   ['role: joins the review role', 'GRANT brain_review TO brain_mcp'],
   ['role: joins the MCP role', 'GRANT brain_mcp TO brain_review'],
+  ['role: the backup joins the review role', 'GRANT brain_review TO brain_backup'],
+  [
+    'table: added without telling the backup',
+    'CREATE TABLE brain.extra (id int); ALTER TABLE brain.extra ENABLE ROW LEVEL SECURITY',
+  ],
   ['constraint: one approved fact', 'ALTER TABLE brain.fact DROP CONSTRAINT one_approved_fact_per_key'],
   [
     'constraint: approved fact is complete',
@@ -177,7 +184,7 @@ async function fromCatalog(): Promise<[string, string][]> {
         `REVOKE ${can} ${column} ON brain.${table} FROM ${role}`,
       ];
     }),
-    ...['brain_mcp', 'brain_review'].flatMap((role) =>
+    ...ROLES.flatMap((role) =>
       tables.flatMap(({ name }) =>
         TABLE_PRIVILEGES.filter((can) => !has.has(`${role} ${can} ${name}`)).map((can): [string, string] => [
           `privilege granted: ${role} ${can} ${name}`,

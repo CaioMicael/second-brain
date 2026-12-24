@@ -87,7 +87,7 @@ export async function withOwner<T>(work: (database: Database) => Promise<T>): Pr
 export const roleFile = (role: string, branch: string) =>
   join(ROOT, `.env.${role}.${branch.replaceAll(/[^\w.-]/g, '-')}`);
 
-export function roleUrl(role: 'brain_mcp' | 'brain_review'): string {
+export function roleUrl(role: 'brain_mcp' | 'brain_review' | 'brain_backup'): string {
   const text = readFileSync(roleFile(role, ownerTarget().branch), 'utf8');
   return text.slice(text.indexOf('=') + 1).trim();
 }
