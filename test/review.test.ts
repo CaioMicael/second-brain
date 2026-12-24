@@ -972,6 +972,26 @@ describe('text from outside', () => {
     expect(await stored(id)).toMatchObject({ status: 'approved' });
   });
 
+  it('keeps its warnings when there is also a fact about the subject', async () => {
+    const owner = await signedIn();
+    await approved(owner, { key: 'canoagem', text: 'A turma começa em maio.' });
+    const hidden = await propose({ key: 'canoagem', text: 'A turma começa em ju\u200bnho.' });
+    const warning = await owner.see(`/?p=${hidden}`);
+    expect(buttons(warning)).toEqual(['reject']);
+    const both = await owner.press(await owner.follow(warning, 'Ver sem'), 'Aprovar este texto');
+    expect(both.text).toContain('Isto mudou?');
+    expect(both.html).toContain('A turma começa em <mark>junho.</mark>');
+    await owner.press(both, 'Trocar pelo novo');
+    expect(await stored(hidden)).toMatchObject({ status: 'approved', body: 'A turma começa em junho.' });
+
+    const foreign = await propose({ key: 'canoagem', text: 'A turma começa em \u0458ulho.' });
+    const second = await owner.see(`/?p=${foreign}`);
+    expect(second.text).toContain('As letras marcadas são de outro alfabeto');
+    const compared = await owner.press(second, 'Aprovar mesmo assim');
+    expect(compared.html).toContain('<mark><bdi class="foreign-mark">');
+    expect(buttons(compared)).toEqual(['replace', 'keep', 'reject']);
+  });
+
   it('has the warning again when the owner pastes such a letter, and not when it is gone', async () => {
     const owner = await signedIn();
     const id = await propose({ key: 'canoagem' });

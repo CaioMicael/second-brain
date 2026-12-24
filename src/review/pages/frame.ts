@@ -90,7 +90,7 @@ ${counts && counts.pending > 0 && html`<a href="/reject?all=1">${icon('no')}Reje
 </div>
 </header>`
 }
-${banner && html`<div class="top">${banner}</div>`}
+${banner && html`<div class="top" role="status">${banner}</div>`}
 ${body}
 </body>
 </html>`.markup;
@@ -110,7 +110,7 @@ export interface News {
 
 export function banner({ tone, icon: name, verb, title, href }: News, undo: Value = null): Html {
   const subject = title !== undefined && quoted(title);
-  return html`<div class="banner ${tone}" role="status">${icon(name)}<p class="says"><b>${verb}</b>${
+  return html`<div class="banner ${tone}">${icon(name)}<p class="says"><b>${verb}</b>${
     subject && (href ? html` <a href="${href}">${subject}</a>` : html` <span>${subject}</span>`)
   }</p>${undo}</div>`;
 }

@@ -133,7 +133,7 @@ export function queuePage(session: Session, queue: Queue, screen: Screen): strin
     `split ${list === 'aside' ? 'one' : 'all'}`,
     html`<main>
 <h1 class="sr-only">Para decidir</h1>
-${top && html`<div class="top">${top}</div>`}
+${top && html`<div class="top" role="status">${top}</div>`}
 ${queueList(items, queue, { current, picking: list === 'picking', link })}
 <section class="side" aria-label="Proposta">
 <div class="scroll"><div class="inner">

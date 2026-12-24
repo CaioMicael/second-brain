@@ -244,7 +244,7 @@ const factOf = (query: Query, value: string | null) => {
 
 /** Every change goes through here, so none can happen with a GET or from another site. */
 async function act(context: Context, request: Request): Promise<Response> {
-  const { url, query, session } = context;
+  const { url, session } = context;
   const refuse = (reason: string) => {
     log('review_denied', { reason });
     return page(messagePage('Pedido recusado', 'Ele não veio desta página. Nada foi gravado.', session), 403);
@@ -271,9 +271,7 @@ async function act(context: Context, request: Request): Promise<Response> {
   const [seen] = readSeen(form, 'seen');
   if (!id || seen?.id !== id) return notFound(context);
   if (type === 'facts') return changeFact(context, form, seen);
-  return form.get('action') === 'reject'
-    ? rejectOne(context, form, seen)
-    : decide(context, form, seen, query);
+  return form.get('action') === 'reject' ? rejectOne(context, form, seen) : decide(context, form, seen);
 }
 
 /** Values like "<id>:<version>", from the hidden inputs of a page. */
@@ -329,7 +327,8 @@ async function rejectSeveral({ query, session }: Context, seen: Seen[]): Promise
 }
 
 /** Approves a proposal, alone or in the place of what is in use, or shows the page again when something is missing. */
-async function decide(context: Context, form: FormData, seen: Seen, query: Query): Promise<Response> {
+async function decide(context: Context, form: FormData, seen: Seen): Promise<Response> {
+  const { query } = context;
   const { id } = seen;
   const proposal = await getFact(query, id);
   if (proposal?.status !== 'proposed' || proposal.expired || proposal.version !== seen.version) {
@@ -352,10 +351,10 @@ async function decide(context: Context, form: FormData, seen: Seen, query: Query
 
   const comparing = action === 'replace' || action === 'keep';
   const problem = problemWith(fields);
-  if (problem)
-    return again(action === 'save' ? 'edit' : comparing ? 'compare' : isClean ? 'clean' : 'card', {
-      problem,
-    });
+  if (problem) {
+    const view = isClean ? 'clean' : 'card';
+    return again(action === 'save' ? 'edit' : comparing ? 'compare' : view, { problem });
+  }
   // The edited text has not been seen with its marks.
   if (action === 'save' && (hasForeign(fields.title) || hasForeign(fields.body))) return again('card');
   if (action !== 'approve' && action !== 'save' && !comparing) return notFound(context);
@@ -410,7 +409,7 @@ async function undoDecision(context: Context, form: FormData, seen: Seen[]): Pro
   if (!isBack) {
     const explanation =
       outcome === 'key_taken'
-        ? 'Outro fato em uso já trata deste assunto. Tire ele de uso, em Memória, e tente de novo.'
+        ? 'Outro fato em uso já trata deste assunto. Tire esse fato de uso, em Memória, e tente de novo.'
         : 'O fato mudou depois da decisão, ou já passou um dia.';
     return page(messagePage('Não deu para desfazer', `${explanation} Nada mudou agora.`, session), 409);
   }

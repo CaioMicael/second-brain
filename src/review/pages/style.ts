@@ -272,6 +272,10 @@ label.row { cursor: pointer; }
   .inner, .page, .queue { padding-left: 12px; padding-right: 12px; }
   .tray { margin: 0 -12px; }
   .b.big { padding: 0 12px; }
+  /* With large letters there is no room for a label in one line. */
+  .b { white-space: normal; }
+  .pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr)); }
+  .bar nav, .minor, .tray { flex-wrap: wrap; }
 }
 @media (min-width: 820px) {
   .bar { padding: 10px 20px; }

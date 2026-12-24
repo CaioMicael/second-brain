@@ -60,7 +60,7 @@ export function memoryPage(session: Session, memory: Memory, screen: MemoryScree
     { title: 'Memória', session, counts: memory, tab: 'memory', layout: `split ${isOpen ? 'one' : 'all'}` },
     html`<main>
 <h1 class="sr-only">Memória</h1>
-${event && html`<div class="top">${eventBanner(session, event)}</div>`}
+${event && html`<div class="top" role="status">${eventBanner(session, event)}</div>`}
 ${factList(session, memory, { ...screen, old })}
 <section class="side" aria-label="Fato"><div class="scroll"><div class="inner">
 ${
