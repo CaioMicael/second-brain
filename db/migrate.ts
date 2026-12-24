@@ -7,8 +7,20 @@ import { type Database, withOwner } from './connect.ts';
 const FOLDER = join(import.meta.dirname, 'migrations');
 const LOCK = 7_261_944; // Any fixed number: keeps two runs from overlapping.
 
+export interface Migration {
+  name: string;
+  sql: string;
+}
+
+export const readMigrations = (): Migration[] =>
+  readdirSync(FOLDER)
+    .sort()
+    .map((name) => ({ name, sql: readFileSync(join(FOLDER, name), 'utf8') }));
+
+export const checksum = ({ sql }: Migration) => createHash('sha256').update(sql).digest('hex');
+
 /** Returns the names of the migrations it applied. */
-export async function migrate(database: Database): Promise<string[]> {
+export async function migrate(database: Database, migrations = readMigrations()): Promise<string[]> {
   await database.query('SELECT pg_advisory_lock($1)', [LOCK]);
   try {
     await database.exec(`
@@ -24,11 +36,10 @@ export async function migrate(database: Database): Promise<string[]> {
     );
     const known = new Map(rows.map(({ name, checksum }) => [name, checksum]));
     const applied: string[] = [];
-    for (const name of readdirSync(FOLDER).sort()) {
-      const sql = readFileSync(join(FOLDER, name), 'utf8');
-      const checksum = createHash('sha256').update(sql).digest('hex');
+    for (const migration of migrations) {
+      const { name, sql } = migration;
       if (known.has(name)) {
-        if (known.get(name) !== checksum)
+        if (known.get(name) !== checksum(migration))
           throw new Error(`${name} changed after it was applied. Add a new one.`);
         continue;
       }
@@ -37,7 +48,7 @@ export async function migrate(database: Database): Promise<string[]> {
         await database.exec(sql);
         await database.query('INSERT INTO brain.migration (name, checksum) VALUES ($1, $2)', [
           name,
-          checksum,
+          checksum(migration),
         ]);
         await database.exec('COMMIT');
       } catch (error) {
