@@ -50,5 +50,95 @@
   "N3": ["preferência voto recente", "candidato escolhido última vez", "orientação política voto"],
   "N4": ["senha rede Wi-Fi", "código acesso internet", "login conexão ateliê"],
   "N5": ["série atual assistida", "programa de TV favorita", "conteúdo audiovisual corrente"],
-  "N6": ["linguagem de código preferida", "programação utilizada", "software desenvolvimento"]
+  "N6": ["linguagem de código preferida", "programação utilizada", "software desenvolvimento"],
+  "HS1": ["gráfico de queima biscoito", "perfil térmico biscoito", "curva de cozimento cerâmica"],
+  "HS2": [
+    "vida útil resistências forno",
+    "tempo desgaste resistências",
+    "durabilidade elementos aquecimento"
+  ],
+  "HS3": ["tempo de entrega encomenda", "prazo estimado pedido", "tempo de realização trabalho"],
+  "HS4": [
+    "curadora da Casa Amarela nome",
+    "responsável curadoria Casa Amarela",
+    "diretora curatorial Casa Amarela"
+  ],
+  "HS5": ["origem nome Maré Baixa", "significado Maré Baixa ateliê", "história nome do ateliê"],
+  "HS6": ["idiomas que Helena fala", "línguas fluentes da ceramista", "competências linguísticas de Helena"],
+  "HP1": ["mensagem de voz para Helena", "gravar recado áudio ateliê", "deixar mensagem falada ceramista"],
+  "HP2": [
+    "sensibilidade a ruído da Helena",
+    "intolerância barulho durante produção",
+    "conforto acústico no ateliê"
+  ],
+  "HP3": ["paleta de cores preferida Helena", "tons que agradam ceramista", "esquema de cores favorito"],
+  "HP4": [
+    "técnicas fotografia catálogo cerâmica",
+    "como fotografar peças ateliê",
+    "guia de imagens para portfolio"
+  ],
+  "HP5": [
+    "opções de pagamento parcelado",
+    "condições pagamento após entrega",
+    "formas de quitação pós-compra"
+  ],
+  "HP6": ["curso superior de Helena", "formação universitária da ceramista", "graduação acadêmica de Helena"],
+  "HP7": ["desperdício de argila no ateliê", "perda de material cerâmico", "eficiência uso de suprimentos"],
+  "HP8": ["criterios precificação de obras", "fatores preço de peças", "como determinar valor cerâmica"],
+  "HP9": [
+    "agenda disponibilidade para novo pedido",
+    "capacidade de produção extra",
+    "possibilidade incluir encomenda agora"
+  ],
+  "HP10": [
+    "backup e manutenção do PC",
+    "plano contingência computador ateliê",
+    "suporte técnico falha computador"
+  ],
+  "HP11": [
+    "experiência com crianças no ateliê",
+    "atividades para público infantil",
+    "interação ceramista com crianças"
+  ],
+  "HP12": [
+    "nível de delegação de tarefas",
+    "confiança em colaboradores externos",
+    "disposição para terceirizar trabalhos"
+  ],
+  "HP13": [
+    "desafios de verão no ateliê",
+    "problemas de infraestrutura durante calor",
+    "questões operacionais no verão"
+  ],
+  "HP14": [
+    "publicações escritas de Helena",
+    "artigos ou livros da ceramista",
+    "conteúdo impresso da artista"
+  ],
+  "HB1": [
+    "lista de fornecedores de materiais",
+    "parceiros de suprimentos do ateliê",
+    "contatos de fornecedores cerâmica"
+  ],
+  "HB2": [
+    "prêmios e distinções da ceramista",
+    "reconhecimento profissional de Helena",
+    "conquistas na carreira artística"
+  ],
+  "HB3": [
+    "maneira de comunicar problemas",
+    "abordagem para feedback a Helena",
+    "como relatar dificuldade ao ateliê"
+  ],
+  "HB4": [
+    "agenda de manutenção diária",
+    "procedimentos de conservação do ateliê",
+    "rotina de cuidados do estúdio"
+  ],
+  "HB5": ["metas para 2027 da ceramista", "planos futuros para 2027", "expectativas de Helena para 2027"],
+  "HB6": [
+    "restrições de energia e horário",
+    "limites físicos e de disponibilidade",
+    "capacidade de trabalho de Helena"
+  ]
 }

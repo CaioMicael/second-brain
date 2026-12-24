@@ -81,3 +81,52 @@ export const QUESTIONS: readonly Question[] = [
     ['Qual linguagem de programação ela usa?'],
   ]),
 ];
+
+/**
+ * A second set, about other parts of the data. Written after seeing only the totals of a first version of the
+ * search, and used once, after the search was final. It shows whether the choices made with QUESTIONS hold up.
+ */
+export const HOLDOUT: readonly Question[] = [
+  ...group('same_words', 'HS', [
+    ['Qual é a curva de queima do biscoito?', 'curva_de_queima'],
+    ['Quanto duram as resistências do forno?', 'manutencao_do_forno'],
+    ['Qual é o prazo de uma encomenda?', 'prazo_das_encomendas'],
+    ['Quem é a curadora da Casa Amarela?', 'curadora'],
+    ['Por que o ateliê se chama Maré Baixa?', 'nome_do_atelie'],
+    ['Quais idiomas ela fala?', 'idiomas'],
+  ]),
+  ...group('paraphrase', 'HP', [
+    ['Posso gravar um recado falado para ela?', 'mensagens_de_voz'],
+    ['Ela se incomoda com barulho enquanto produz?', 'musica_no_trabalho'],
+    ['Que tons combinam com o gosto dela?', 'cores_favoritas'],
+    ['Como registrar imagens dos produtos para o catálogo?', 'fotografia_das_pecas'],
+    ['Dá para parcelar ou pagar depois?', 'forma_de_receber'],
+    ['Ela fez faculdade de quê?', 'formacao'],
+    ['Ela desperdiça muito material?', 'reciclagem_de_argila'],
+    ['Como ela define quanto cobrar?', 'formacao_de_preco'],
+    ['Dá para encaixar mais um trabalho personalizado agora?', 'limite_de_encomendas'],
+    ['Existe um plano caso o computador estrague?', 'copia_das_fotos'],
+    ['Ela já lidou com público infantil?', 'oficina_na_escola'],
+    ['Ela confia nos outros para fazer as coisas?', 'maior_receio'],
+    ['Qual é o problema de infraestrutura no verão?', 'agua_do_galpao'],
+    ['Ela já publicou algo escrito?', 'capitulo_de_livro'],
+  ]),
+  ...group('broad', 'HB', [
+    [
+      'Quem são os fornecedores dela?',
+      'fornecedor_de_argila',
+      'fornecedor_de_esmalte',
+      'fornecedor_de_embalagem',
+    ],
+    ['Que reconhecimento ela já teve na carreira?', 'premio', 'primeira_exposicao', 'capitulo_de_livro'],
+    ['Como apresentar um problema a ela?', 'como_receber_criticas', 'perfil'],
+    [
+      'Qual é a rotina de manutenção do ateliê?',
+      'manutencao_do_forno',
+      'copia_das_fotos',
+      'reciclagem_de_argila',
+    ],
+    ['O que ela espera de 2027?', 'meta_do_ano', 'exposicao_barro_e_mare'],
+    ['Quais são os limites físicos e de tempo dela?', 'tendinite', 'limite_de_encomendas'],
+  ]),
+];
