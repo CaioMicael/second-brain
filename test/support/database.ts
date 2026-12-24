@@ -34,6 +34,8 @@ export async function openTestDatabase(): Promise<TestDatabase> {
     query: (sql, params) => db.query(sql, params),
   };
   await migrate(database);
+  // Set by mutations.ts, which breaks one protection at a time to check that some test notices.
+  if (process.env.TEST_MUTATION) await db.exec(process.env.TEST_MUTATION);
   await seed(database);
   const { rows } = await db.query<{ id: number; text: string }>(
     `SELECT id, title || ' ' || body AS text FROM brain.passage`,

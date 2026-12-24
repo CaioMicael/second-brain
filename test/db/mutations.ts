@@ -1,0 +1,191 @@
+// Checks the tests themselves: removes one protection of the database at a time, on PGlite, and expects some
+// test to fail. A mutation that "survives" is a protection nobody would miss. Takes about 20 minutes.
+//   npm run test:mutations              all of them
+//   npm run test:mutations -- policy    only those with this word in the name
+import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { openTestDatabase } from '../support/database.ts';
+
+const ROOT = join(import.meta.dirname, '../..');
+const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+
+const CURRENT = 'daterange(valid_from, valid_to) @> brain.local_date()';
+const LINKED = 'id IN (SELECT source_id FROM brain.fact) OR id IN (SELECT source_id FROM brain.evidence)';
+
+/** One condition less in each policy, and the protections that are neither a policy nor a privilege. */
+const WRITTEN: [name: string, sql: string][] = [
+  ...(
+    [
+      ['fact status', 'fact USING', `sensitivity <> 'restricted' AND ${CURRENT}`],
+      ['fact sensitivity', 'fact USING', `status = 'approved' AND ${CURRENT}`],
+      ['fact validity', 'fact USING', `status = 'approved' AND sensitivity <> 'restricted'`],
+      ['document status', 'document USING', `sensitivity <> 'restricted'`],
+      ['document sensitivity', 'document USING', `status = 'approved'`],
+      ['source sensitivity', 'source USING', LINKED],
+      ['source link', 'source USING', `sensitivity <> 'restricted'`],
+      [
+        'source link to a fact',
+        'source USING',
+        `sensitivity <> 'restricted' AND id IN (SELECT source_id FROM brain.evidence)`,
+      ],
+      [
+        'source link to evidence',
+        'source USING',
+        `sensitivity <> 'restricted' AND id IN (SELECT source_id FROM brain.fact)`,
+      ],
+    ] as const
+  ).map(([name, target, rule]): [string, string] => [
+    `policy condition: read, ${name}`,
+    `ALTER POLICY mcp_read ON brain.${target} (${rule})`,
+  ]),
+  ...(
+    [
+      ['source kind', 'source', `sensitivity = 'personal'`],
+      ['source sensitivity', 'source', `kind = 'conversation'`],
+      [
+        'fact status',
+        'fact',
+        `approved_at IS NULL AND sensitivity = 'personal' AND basis IN ('stated', 'inferred')`,
+      ],
+      [
+        'fact approval date',
+        'fact',
+        `status = 'proposed' AND sensitivity = 'personal' AND basis IN ('stated', 'inferred')`,
+      ],
+      [
+        'fact sensitivity',
+        'fact',
+        `status = 'proposed' AND approved_at IS NULL AND basis IN ('stated', 'inferred')`,
+      ],
+      ['fact basis', 'fact', `status = 'proposed' AND approved_at IS NULL AND sensitivity = 'personal'`],
+    ] as const
+  ).map(([name, table, rule]): [string, string] => [
+    `policy condition: propose, ${name}`,
+    `ALTER POLICY mcp_propose ON brain.${table} WITH CHECK (${rule})`,
+  ]),
+  ['view: runs as its owner', 'ALTER VIEW brain.memory SET (security_invoker = false)'],
+  ['function: refresh_passages as its owner', 'ALTER FUNCTION brain.refresh_passages SECURITY DEFINER'],
+  ['function: restrict_sources as its owner', 'ALTER FUNCTION brain.restrict_sources SECURITY DEFINER'],
+  ['function: open to everyone', 'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA brain TO PUBLIC'],
+  [
+    'function: server date',
+    'CREATE OR REPLACE FUNCTION brain.local_date(moment timestamptz DEFAULT now()) RETURNS date LANGUAGE sql STABLE RETURN moment::date',
+  ],
+  [
+    'policy condition: server date',
+    `ALTER POLICY mcp_read ON brain.fact USING (status = 'approved' AND sensitivity <> 'restricted' AND daterange(valid_from, valid_to) @> current_date)`,
+  ],
+  ['database: temporary tables', 'GRANT TEMP ON DATABASE postgres TO PUBLIC'],
+  ['schema: open to everyone', 'GRANT USAGE ON SCHEMA brain TO PUBLIC'],
+  ['schema: create in brain', 'GRANT CREATE ON SCHEMA brain TO brain_mcp'],
+  ['schema: create in public', 'GRANT CREATE ON SCHEMA public TO brain_mcp'],
+  ['role: no time limit', 'ALTER ROLE brain_mcp RESET statement_timeout'],
+  ['role: skips row level security', 'ALTER ROLE brain_mcp BYPASSRLS'],
+  ['role: creates roles', 'ALTER ROLE brain_mcp CREATEROLE'],
+  ['role: joins the review role', 'GRANT brain_review TO brain_mcp'],
+  ['constraint: one approved fact', 'ALTER TABLE brain.fact DROP CONSTRAINT one_approved_fact_per_key'],
+  [
+    'constraint: approved fact is complete',
+    'ALTER TABLE brain.fact DROP CONSTRAINT approved_fact_is_complete',
+  ],
+  ['constraint: one approved document', 'DROP INDEX brain.one_approved_document_per_key'],
+];
+
+/** What the catalog knows, so that a new table, policy or trigger is covered without touching this file. */
+async function fromCatalog(): Promise<[string, string][]> {
+  const database = await openTestDatabase();
+  const list = async <Row>(sql: string) => (await database.query<Row>(sql)).rows;
+  const tables = await list<{ name: string }>(
+    `SELECT relname AS name FROM pg_class WHERE relnamespace = 'brain'::regnamespace AND relkind IN ('r', 'v') ORDER BY 1`,
+  );
+  const policies = await list<{ name: string; on: string; cmd: string; open: boolean }>(
+    `SELECT policyname AS name, tablename AS on, cmd, coalesce(qual, 'true') = 'true' AND coalesce(with_check, 'true') = 'true' AS open
+     FROM pg_policies WHERE schemaname = 'brain' ORDER BY 1, 2`,
+  );
+  const triggers = await list<{ name: string; on: string }>(
+    `SELECT tgname AS name, relname AS on FROM pg_trigger JOIN pg_class ON pg_class.oid = tgrelid
+     WHERE NOT tgisinternal AND relnamespace = 'brain'::regnamespace ORDER BY 1, 2`,
+  );
+  const granted = await list<{ object: string; can: string; role: string }>(
+    `SELECT relname || coalesce(' (' || attname || ')', '') AS object, privilege_type AS can, grantee::regrole::text AS role
+     FROM (SELECT relname, NULL AS attname, relacl AS acl FROM pg_class WHERE relnamespace = 'brain'::regnamespace
+           UNION ALL
+           SELECT relname, attname, attacl FROM pg_attribute JOIN pg_class ON pg_class.oid = attrelid
+           WHERE relnamespace = 'brain'::regnamespace) AS object, aclexplode(acl)
+     WHERE grantee::regrole::text LIKE 'brain%' ORDER BY 3, 1, 2`,
+  );
+  await database.close();
+
+  const has = new Set(granted.map(({ object, can, role }) => `${role} ${can} ${object}`));
+  return [
+    ...policies.map(({ name, on, cmd, open }): [string, string] => {
+      // One that already allows everything can only be dropped, which takes access away instead of adding it.
+      if (open) return [`policy dropped: ${name} on ${on}`, `DROP POLICY ${name} ON brain.${on}`];
+      const rule = cmd === 'INSERT' ? 'WITH CHECK (true)' : 'USING (true)';
+      return [`policy opened: ${name} on ${on}`, `ALTER POLICY ${name} ON brain.${on} ${rule}`];
+    }),
+    ...tables
+      .filter(({ name }) => !['memory', 'migration'].includes(name))
+      .map(({ name }): [string, string] => [
+        `row level security off: ${name}`,
+        `ALTER TABLE brain.${name} DISABLE ROW LEVEL SECURITY`,
+      ]),
+    ...triggers.map(({ name, on }): [string, string] => [
+      `trigger dropped: ${name} on ${on}`,
+      `DROP TRIGGER ${name} ON brain.${on}`,
+    ]),
+    ...granted.map(({ object, can, role }): [string, string] => {
+      const [table, column = ''] = object.split(' ');
+      return [
+        `privilege revoked: ${role} ${can} ${object}`,
+        `REVOKE ${can} ${column} ON brain.${table} FROM ${role}`,
+      ];
+    }),
+    ...['brain_mcp', 'brain_review'].flatMap((role) =>
+      tables.flatMap(({ name }) =>
+        TABLE_PRIVILEGES.filter((can) => !has.has(`${role} ${can} ${name}`)).map((can): [string, string] => [
+          `privilege granted: ${role} ${can} ${name}`,
+          `GRANT ${can} ON brain.${name} TO ${role}`,
+        ]),
+      ),
+    ),
+  ];
+}
+
+/** Runs the database tests until one fails. Returns its name, or null when all of them pass. */
+function firstFailure(mutation: string): string | null {
+  const vitest = join(ROOT, 'node_modules/vitest/vitest.mjs');
+  const files = ['test/db/access.test.ts', 'test/db/rules.test.ts'];
+  const output = join(ROOT, `dist/mutation-${process.pid}.json`);
+  const { status, stderr } = spawnSync(
+    process.execPath,
+    [
+      ...[vitest, 'run', '--project', 'database', '--bail', '1'],
+      ...['--reporter', 'json', '--outputFile', output, ...files],
+    ],
+    { cwd: ROOT, encoding: 'utf8', env: { ...process.env, TEST_MUTATION: mutation } },
+  );
+  const report = JSON.parse(readFileSync(output, 'utf8')) as {
+    testResults: { message: string; assertionResults: { status: string; fullName: string }[] }[];
+  };
+  rmSync(output);
+  if (status === 0) return null;
+  const failed = report.testResults.flatMap(({ assertionResults }) => assertionResults);
+  const name = failed.find((test) => test.status === 'failed')?.fullName;
+  // Nothing ran: the mutation itself is wrong, which must not count as a test noticing it.
+  if (!name) throw new Error(`Could not run with "${mutation}": ${report.testResults[0]?.message ?? stderr}`);
+  return name;
+}
+
+if (firstFailure('SELECT 1') !== null) throw new Error('The tests must pass before anything is removed');
+const word = process.argv[2] ?? '';
+const mutations = [...WRITTEN, ...(await fromCatalog())].filter(([name]) => name.includes(word));
+const survivors: string[] = [];
+for (const [name, sql] of mutations) {
+  const test = firstFailure(sql);
+  if (test === null) survivors.push(name);
+  console.log(`${test === null ? 'SURVIVED' : 'noticed '}  ${name}${test === null ? '' : `  <-  ${test}`}`);
+}
+console.log(`${mutations.length - survivors.length} of ${mutations.length} mutations noticed`);
+if (survivors.length > 0) process.exitCode = 1;

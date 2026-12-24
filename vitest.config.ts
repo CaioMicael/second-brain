@@ -33,8 +33,16 @@ export default defineConfig({
         ],
         test: { name: 'worker', include: ['test/*.test.ts'] },
       },
-      // One file at a time: on Neon they share a database, and PGlite takes a lot of memory.
-      { test: { name: 'database', include: ['test/db/*.test.ts'], fileParallelism: false } },
+      {
+        test: {
+          name: 'database',
+          include: ['test/db/*.test.ts'],
+          // On Neon the files share a database, and here PGlite takes a lot of memory.
+          fileParallelism: false,
+          // On Neon every statement is a round trip.
+          testTimeout: 30_000,
+        },
+      },
     ],
   },
 });
