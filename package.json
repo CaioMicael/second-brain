@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "wrangler dev --env-file .dev.vars",
+    "dev:review": "wrangler dev -c wrangler.review.jsonc --env-file .dev.vars.review --port 8788",
     "check": "biome check .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p test/e2e && tsc --noEmit -p db",
     "test": "vitest run",
@@ -21,8 +22,10 @@
     "db:seed": "node db/seed.ts",
     "db:embed": "node db/embed.ts",
     "eval": "node db/eval/run.ts",
-    "build": "wrangler deploy --dry-run --outdir dist",
-    "deploy": "wrangler deploy"
+    "build": "wrangler deploy --dry-run --outdir dist && wrangler deploy -c wrangler.review.jsonc --dry-run --outdir dist/review",
+    "deploy": "wrangler deploy",
+    "deploy:review": "wrangler deploy -c wrangler.review.jsonc",
+    "secret:review": "wrangler secret put -c wrangler.review.jsonc"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "1.5.0",

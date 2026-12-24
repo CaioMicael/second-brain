@@ -6,5 +6,6 @@ dist/
 # Local secrets. Only the example is versioned.
 .dev.vars*
 !.dev.vars.example
+!.dev.vars.review.example
 .env*
 .neon

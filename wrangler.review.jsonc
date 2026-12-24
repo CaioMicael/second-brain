@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The review page: another Worker, with its own address and secrets. Use it with `-c wrangler.review.jsonc`.
+  "name": "second-brain-review",
+  "main": "src/review/index.ts",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Turns approved texts into embeddings.
+  "ai": { "binding": "AI", "remote": true },
+  // Clears expired proposals at 06:00 in São Paulo. The free plan allows five schedules per account.
+  "triggers": { "crons": ["0 9 * * *"] },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  }
+}

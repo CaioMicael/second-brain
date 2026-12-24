@@ -85,12 +85,15 @@ export async function call(url: string | Request, init?: RequestInit, overrides:
 export class Browser {
   readonly #cookies = new Map<string, string>();
 
-  constructor(private readonly overrides: Partial<Env> = {}) {}
+  constructor(
+    private readonly overrides: Partial<Env> = {},
+    private readonly send: typeof call = call,
+  ) {}
 
   async open(url: string, init: RequestInit = {}): Promise<Response> {
     const headers = new Headers(init.headers);
     headers.set('cookie', [...this.#cookies].map(([name, value]) => `${name}=${value}`).join('; '));
-    const response = await call(url, { ...init, headers, redirect: 'manual' }, this.overrides);
+    const response = await this.send(url, { ...init, headers, redirect: 'manual' }, this.overrides);
     for (const cookie of response.headers.getSetCookie()) {
       const [pair = ''] = cookie.split(';');
       const separator = pair.indexOf('=');

@@ -1,0 +1,8 @@
+# Copy to .dev.vars.review for `npm run dev:review`. Use a separate GitHub OAuth App whose callback is
+# http://localhost:8788/callback
+GITHUB_CLIENT_ID=replace-me
+GITHUB_CLIENT_SECRET=replace-me
+# The same numeric ID as in .dev.vars
+ALLOWED_GITHUB_USER_ID=replace-me
+# Address of the brain_review role: copy it from the file that `npm run db:password -- brain_review` writes.
+REVIEW_DATABASE_URL=replace-me
