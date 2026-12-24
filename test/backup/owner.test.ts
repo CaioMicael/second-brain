@@ -12,7 +12,7 @@ import { prepareBucket, RETENTION } from '../../backup/bucket.ts';
 import { openSource } from '../../backup/dump.ts';
 import { BackupError, describeError } from '../../backup/error.ts';
 import { makeKeys } from '../../backup/keys.ts';
-import { MASTER, openFakeB2 } from '../support/fake-b2.ts';
+import { CHANGED, MASTER, openFakeB2 } from '../support/fake-b2.ts';
 
 let service: Awaited<ReturnType<typeof openFakeB2>>;
 beforeAll(async () => {
@@ -86,6 +86,11 @@ describe('the bucket', () => {
     service.failures.set('b2_upload_file', [[401, 'expired_auth_token']]);
     await send(key, 'late.age');
     expect(service.files.has('late.age')).toBe(true);
+  });
+
+  it('does not trust a file that was stored with another content', async () => {
+    const key = await prepareBucket(MASTER, NAME, service.api);
+    await expect(send(key, CHANGED)).rejects.toThrow('B2 stored something else than what was sent');
   });
 
   it('reports an address where nobody answers', async () => {

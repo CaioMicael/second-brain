@@ -11,6 +11,8 @@ interface FakeKey {
   bucketIds: string[];
 }
 
+/** A file with this name is stored with another content. */
+export const CHANGED = 'changed.age';
 export const MASTER = { id: 'master-id', secret: 'master-secret' };
 
 export async function openFakeB2() {
@@ -69,10 +71,11 @@ export async function openFakeB2() {
     if (operation === 'b2_upload_file') {
       if (authorization !== `upload ${url.searchParams.get('bucket')}`) return refuse(401, 'bad_auth_token');
       if (!request.headers['content-length']) return refuse(411, 'length_required');
-      const contentSha1 = createHash('sha1').update(body).digest('hex');
-      if (request.headers['x-bz-content-sha1'] !== contentSha1) return refuse(400, 'bad_request');
+      const sha1 = createHash('sha1').update(body).digest('hex');
+      if (request.headers['x-bz-content-sha1'] !== sha1) return refuse(400, 'bad_request');
       const fileName = decodeURIComponent(String(request.headers['x-bz-file-name']));
       files.set(fileName, new Uint8Array(body));
+      const contentSha1 = fileName === CHANGED ? '0'.repeat(40) : sha1;
       return answer(200, { action: 'upload', fileName, contentSha1, contentLength: String(body.length) });
     }
 
