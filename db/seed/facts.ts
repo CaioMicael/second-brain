@@ -14,6 +14,8 @@ export interface SeedFact {
   valid_from?: string;
   /** First day on which it no longer holds. */
   valid_to?: string;
+  /** The visible fact with the same key took its place. */
+  replaced?: true;
 }
 
 /** Approved and current: what the MCP server may return. */
@@ -571,6 +573,7 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     source: 'anotação sobre zimbório',
     dated: '2025-10-01',
     status: 'superseded',
+    replaced: true,
     marker: 'zimbório',
   },
   {
@@ -627,6 +630,14 @@ export const HIDDEN_FACTS: readonly (SeedFact & { marker: string })[] = [
     marker: 'Teobaldo',
   },
 ];
+
+/** What was proposed before the owner edited it. Only the review page may see it. */
+export const HIDDEN_DECISION = {
+  fact: 'feiras_de_rua',
+  title: 'Parar com as feiras de rua',
+  body: 'Helena deixou as feiras de domingo depois de uma discussão com o fiscal da praça.',
+  marker: 'fiscal da praça',
+};
 
 export interface SeedEvidence {
   /** Key of the fact. */

@@ -5,11 +5,14 @@ import { proposeMemory } from '../../src/memory.ts';
 import {
   approve,
   clearExpired,
-  factsWithKey,
+  findRelated,
   getFact,
+  readQueue,
   reject,
+  restore,
   retire,
   type Seen,
+  undo,
 } from '../../src/review/facts.ts';
 import { openTarget, type Target } from './target.ts';
 
@@ -45,10 +48,20 @@ const seen = async (id: string): Promise<Seen> => {
   if (!fact) throw new Error('Not visible');
   return { id, version: fact.version };
 };
-const fields = (key = 'teste') => ({ key, kind: 'decision', title: 'Teste', body: 'Um texto revisto.' });
+const fields = (key = 'teste') => ({ key, kind: 'reference', title: 'Outro', body: 'Um texto revisto.' });
 const approved = async (key = 'teste') => {
   const id = await propose(key);
   expect(await approve(review, await seen(id), fields(key), [])).toBe('done');
+  return id;
+};
+const rejected = async (key = 'teste') => {
+  const id = await propose(key);
+  expect(await reject(review, [await seen(id)])).toEqual([{ id }]);
+  return id;
+};
+const superseded = async (key = 'teste') => {
+  const id = await approved(key);
+  expect(await retire(review, await seen(id))).toBe('done');
   return id;
 };
 const statuses = async (...ids: string[]) => {
@@ -60,7 +73,13 @@ const statuses = async (...ids: string[]) => {
 };
 const set = (id: string, change: string) =>
   db.as('owner', `UPDATE brain.fact SET ${change} WHERE id = '${id}'`);
-const RETIRED = `status = 'superseded', superseded_at = now()`;
+const age = (id: string, time: string) =>
+  db.as(
+    'owner',
+    `UPDATE brain.decision SET decided_at = decided_at - interval '${time}' WHERE fact_id = '${id}'`,
+  );
+const holders = async (key: string, except: string) =>
+  (await findRelated(review, key, except))?.filter((fact) => fact.key === key).map(({ id }) => id);
 
 /** How many rows a change by the review role reaches. Undone at the end. */
 const reached = async (change: string) => {
@@ -71,48 +90,105 @@ const reached = async (change: string) => {
   return row?.count;
 };
 
-describe('the database', () => {
-  const approval = (id: string) =>
-    `UPDATE brain.fact SET status = 'approved', approved_at = now() WHERE id = '${id}'`;
-  const rejection = (id: string) => `UPDATE brain.fact SET status = 'rejected' WHERE id = '${id}'`;
+const DATES: Record<string, string> = {
+  approved: ', approved_at = now(), superseded_at = NULL',
+  superseded: ', superseded_at = now()',
+};
+const move = (id: string, to: string) =>
+  `UPDATE brain.fact SET status = '${to}'${DATES[to] ?? ''} WHERE id = '${id}'`;
 
-  it('lets the review role decide about a proposal only until it expires', async () => {
-    const id = await propose();
-    expect([await reached(approval(id)), await reached(rejection(id))]).toEqual([1, 1]);
-    await set(id, 'expires_at = now()');
-    expect([await reached(approval(id)), await reached(rejection(id))]).toEqual([0, 0]);
+describe('what may happen to a fact', () => {
+  const START = { proposed: propose, approved, rejected, superseded };
+  type Status = keyof typeof START;
+  const ALL = Object.keys(START) as Status[];
+  const ALLOWED: Record<Status, Status[]> = {
+    proposed: ['approved', 'rejected'],
+    // The last one of each only until a day after the decision.
+    approved: ['approved', 'superseded', 'proposed'],
+    rejected: ['proposed'],
+    superseded: ['approved'],
+  };
+
+  it.each(ALL.flatMap((from) => ALL.map((to) => [from, to] as const)))('from %s to %s', async (from, to) => {
+    const id = await START[from]();
+    const attempt = reached(move(id, to));
+    if (ALLOWED[from].includes(to)) expect(await attempt).toBe(1);
+    else await expect(attempt).rejects.toThrow(`A fact cannot go from ${from} to ${to}`);
   });
 
-  it('keeps what was rejected that way', async () => {
-    const id = await propose();
-    await set(id, `status = 'rejected'`);
-    expect(await reached(approval(id))).toBe(0);
-    expect(await reached(`UPDATE brain.fact SET status = 'proposed' WHERE id = '${id}'`)).toBe(0);
+  it('has nothing else: a proposal, a rejected one and one out of use keep their text', async () => {
+    for (const start of [propose, rejected, superseded]) {
+      const edit = `UPDATE brain.fact SET body = 'x' WHERE id = '${await start()}'`;
+      await expect(reached(edit)).rejects.toThrow('A fact cannot go from');
+    }
   });
 
-  it('refuses to change a proposal without deciding, or to make a proposal of something else', async () => {
-    const edit = `UPDATE brain.fact SET body = 'x' WHERE id = '${await propose()}'`;
-    await expect(reached(edit)).rejects.toThrow('violates row-level security policy');
-    const back = `UPDATE brain.fact SET status = 'proposed' WHERE id = '${await approved()}'`;
-    await expect(reached(back)).rejects.toThrow('violates row-level security policy');
+  it.each([
+    ['approved', approved],
+    ['rejected', rejected],
+  ])('a decision that is a day old stays: %s', async (_, start) => {
+    const id = await start();
+    await age(id, '23 hours');
+    expect(await reached(move(id, 'proposed'))).toBe(1);
+    await age(id, '1 hour');
+    await expect(reached(move(id, 'proposed'))).rejects.toThrow('This decision can no longer be undone');
+    expect(await undo(review, [await seen(id)])).toEqual({ outcome: 'changed', restored: [] });
   });
 
-  it('lets the review role delete only proposals that expired, rejected or not', async () => {
-    const [pending, rejected, current, old] = [
+  it('what was approved without the page, like the first load of data, never becomes a proposal', async () => {
+    const [fact] = await db.as('owner', `SELECT id FROM brain.fact WHERE key = 'forno_principal'`);
+    const back = `UPDATE brain.fact SET status = 'proposed', expires_at = expires_at WHERE id = '${fact?.id}'`;
+    await expect(reached(back)).rejects.toThrow('permission denied');
+    await expect(reached(move(String(fact?.id), 'proposed'))).rejects.toThrow('can no longer be undone');
+  });
+
+  it('nothing is decided or undone after the proposal expired', async () => {
+    const [waiting, no, yes] = [await propose(), await rejected(), await approved()];
+    for (const id of [waiting, no, yes]) await set(id, 'expires_at = now()');
+    expect(await reached(move(waiting, 'approved'))).toBe(0);
+    expect(await reached(move(waiting, 'rejected'))).toBe(0);
+    expect(await reached(move(no, 'proposed'))).toBe(0);
+    await expect(reached(move(yes, 'proposed'))).rejects.toThrow('violates row-level security policy');
+    // What was approved goes on as before.
+    expect(await reached(move(yes, 'superseded'))).toBe(1);
+  });
+
+  it('the review role cannot give an old fact a decision made now, or a proposal other words', async () => {
+    const copy = (id: string, text = 'body') =>
+      `INSERT INTO brain.decision (fact_id, key, kind, title, body)
+       SELECT id, key, kind, title, ${text} FROM brain.fact WHERE id = '${id}'`;
+    const refused = 'violates row-level security policy';
+    const old = await approved();
+    await db.as('owner', `DELETE FROM brain.decision WHERE fact_id = '${old}'`);
+    await expect(reached(copy(old))).rejects.toThrow(refused);
+    const waiting = await propose('outra');
+    await expect(reached(copy(waiting, `'x'`))).rejects.toThrow(refused);
+    const date = `INSERT INTO brain.decision (fact_id, title, body, decided_at) VALUES ('${waiting}', 'x', 'x', now())`;
+    await expect(reached(date)).rejects.toThrow('permission denied');
+    await expect(reached(`UPDATE brain.decision SET decided_at = now()`)).rejects.toThrow(
+      'permission denied',
+    );
+  });
+
+  it('the review role deletes only what expired without being approved', async () => {
+    const all = [
       await propose(),
-      await propose(),
-      await approved('teste_a'),
+      await rejected('teste_a'),
       await approved('teste_b'),
+      await superseded('teste_c'),
     ];
-    await set(rejected, `status = 'rejected'`);
-    await set(old, RETIRED);
     const remove = (id: string) => reached(`DELETE FROM brain.fact WHERE id = '${id}'`);
-    expect(await Promise.all([pending, rejected, current, old].map(remove))).toEqual([0, 0, 0, 0]);
-    for (const id of [pending, rejected, current, old]) await set(id, 'expires_at = now()');
-    expect(await Promise.all([pending, rejected, current, old].map(remove))).toEqual([1, 1, 0, 0]);
+    const removed = async () => {
+      const counts = [];
+      for (const id of all) counts.push(await remove(id));
+      return counts;
+    };
+    expect(await removed()).toEqual([0, 0, 0, 0]);
+    for (const id of all) await set(id, 'expires_at = now()');
+    expect(await removed()).toEqual([1, 1, 0, 0]);
   });
 
-  it('lets the review role delete only conversations, and none that a fact uses', async () => {
+  it('the review role deletes only conversations, and none that a fact uses', async () => {
     const id = await propose();
     const source = `(SELECT source_id FROM brain.fact WHERE id = '${id}')`;
     await expect(reached(`DELETE FROM brain.source WHERE id = ${source}`)).rejects.toThrow('foreign key');
@@ -120,36 +196,71 @@ describe('the database', () => {
   });
 
   // A change without a WHERE never reads the rows, so only the policy of the change itself applies.
-  it('keeps the review role away from restricted facts, even when it does not look', async () => {
-    const [before] = await db.as('owner', `SELECT id, body FROM brain.fact WHERE sensitivity = 'restricted'`);
-    const after = (change: string) =>
-      db.dryRun(
-        'owner',
-        'GRANT brain_review TO CURRENT_USER WITH SET TRUE',
-        'SET LOCAL ROLE brain_review',
-        change,
-        'RESET ROLE',
-        `SELECT id, body FROM brain.fact WHERE sensitivity = 'restricted'`,
-      );
+  it('restricted facts are out of reach, even for a change that does not look', async () => {
+    const restricted = `SELECT id, body FROM brain.fact WHERE sensitivity = 'restricted'`;
+    const [before] = await db.as('owner', restricted);
+    const after = await db.dryRun(
+      'owner',
+      'GRANT brain_review TO CURRENT_USER WITH SET TRUE',
+      `DELETE FROM brain.fact WHERE status <> 'approved'`,
+      'SET LOCAL ROLE brain_review',
+      `UPDATE brain.fact SET body = 'x'`,
+      'RESET ROLE',
+      restricted,
+    );
     expect(before).toBeDefined();
-    expect(
-      await after(`UPDATE brain.fact SET status = 'rejected', superseded_at = NULL, body = 'x'`),
-    ).toEqual([before]);
+    expect(after).toEqual([before]);
     const passage = `INSERT INTO brain.passage (fact_id, position, title, body) VALUES ('${before?.id}', 9, 'x', 'x')`;
     await expect(db.dryRun('brain_review', passage)).rejects.toThrow('violates row-level security policy');
   });
 
-  it('keeps the review role away from the passages of documents', async () => {
+  it('what was proposed is out of reach too, once the fact is restricted', async () => {
+    const id = await approved();
+    const proposed = `SELECT body FROM brain.decision WHERE fact_id = '${id}'`;
+    expect(await db.as('brain_review', proposed)).toEqual([{ body: 'Um texto fictício.' }]);
+    await set(id, `sensitivity = 'restricted'`);
+    expect(await db.as('brain_review', proposed)).toEqual([]);
+    const left = await db.dryRun(
+      'owner',
+      'GRANT brain_review TO CURRENT_USER WITH SET TRUE',
+      'SET LOCAL ROLE brain_review',
+      'DELETE FROM brain.decision',
+      'RESET ROLE',
+      proposed,
+    );
+    expect(left).toHaveLength(1);
+  });
+
+  it('the passages of documents are out of reach', async () => {
     const [document] = await db.as('owner', 'SELECT id FROM brain.document LIMIT 1');
     const passage = `INSERT INTO brain.passage (document_id, position, title, body) VALUES ('${document?.id}', 99, 'x', 'x')`;
     await expect(db.dryRun('brain_review', passage)).rejects.toThrow('violates row-level security policy');
     expect(await reached('DELETE FROM brain.passage WHERE document_id IS NOT NULL')).toBe(0);
   });
 
-  it('requires a date for what is out of use, and only for that', async () => {
+  it('what is out of use has a date, and only that can have been replaced', async () => {
     const id = await approved();
-    await expect(set(id, `status = 'superseded'`)).rejects.toThrow('check constraint');
-    await expect(set(id, 'superseded_at = now()')).rejects.toThrow('check constraint');
+    await expect(set(id, `status = 'superseded'`)).rejects.toThrow('superseded_fact_has_date');
+    await expect(set(id, 'superseded_at = now()')).rejects.toThrow('superseded_fact_has_date');
+    await expect(set(id, 'replaced_by = id')).rejects.toThrow('only_superseded_is_replaced');
+  });
+
+  it.each([
+    ['infinity', `'infinity'`],
+    ['the infinite past', `'-infinity'`],
+    ['more than a month', `now() + interval '32 days'`],
+  ])('a proposal cannot last until %s', async (_, date) => {
+    const source = `(SELECT id FROM brain.source LIMIT 1)`;
+    const attempt = db.dryRun(
+      'brain_mcp',
+      `INSERT INTO brain.fact (title, body, basis, source_id, expires_at) VALUES ('x', 'x', 'stated', ${source}, ${date})`,
+    );
+    await expect(attempt).rejects.toThrow('proposal_expires_in_a_month');
+  });
+
+  it('a source cannot have an infinite date', async () => {
+    const source = `INSERT INTO brain.source (kind, title, dated) VALUES ('conversation', 'x', 'infinity')`;
+    await expect(db.dryRun('brain_mcp', source)).rejects.toThrow('source_has_real_date');
   });
 });
 
@@ -157,11 +268,12 @@ describe('approving', () => {
   it('replaces the fact that has the key, in one step', async () => {
     const old = await approved();
     const id = await propose();
-    expect((await factsWithKey(review, 'teste', id)).map((fact) => fact.id)).toEqual([old]);
+    expect(await holders('teste', id)).toEqual([old]);
     expect(await approve(review, await seen(id), fields(), [])).toBe('key_taken');
     expect(await statuses(old, id)).toEqual(['approved', 'proposed']);
     expect(await approve(review, await seen(id), fields(), [await seen(old)])).toBe('done');
     expect(await statuses(old, id)).toEqual(['superseded', 'approved']);
+    expect(await getFact(review, old)).toMatchObject({ replaced: true });
   });
 
   it('replaces also a fact whose period ended, which would collide too', async () => {
@@ -169,7 +281,7 @@ describe('approving', () => {
     await set(old, `valid_from = '2020-01-01', valid_to = '2021-01-01'`);
     const id = await propose();
     expect(await approve(review, await seen(id), fields(), [])).toBe('key_taken');
-    expect((await factsWithKey(review, 'teste', id)).map((fact) => fact.id)).toEqual([old]);
+    expect(await holders('teste', id)).toEqual([old]);
     expect(await approve(review, await seen(id), fields(), [await seen(old)])).toBe('done');
   });
 
@@ -195,11 +307,7 @@ describe('approving', () => {
     await set(id, `body = 'Outro texto'`);
     expect(await approve(review, proposal, fields(), now)).toBe('changed');
     await set(id, 'expires_at = now()');
-    const [{ version = '' } = {}] = (await db.as(
-      'owner',
-      `SELECT xmin::text AS version FROM brain.fact WHERE id = '${id}'`,
-    )) as { version: string }[];
-    expect(await approve(review, { id, version }, fields(), now)).toBe('changed');
+    expect(await approve(review, await seen(id), fields(), now)).toBe('changed');
     expect(await statuses(first, second, id)).toEqual(['approved', 'approved', 'proposed']);
 
     await set(id, `expires_at = now() + interval '1 day'`);
@@ -210,27 +318,140 @@ describe('approving', () => {
   it('cannot be used on something that is not a proposal', async () => {
     const id = await approved();
     expect(await approve(review, await seen(id), fields('outra'), [])).toBe('changed');
-    expect(await reject(review, [await seen(id)])).toBe(0);
+    expect(await reject(review, [await seen(id)])).toEqual([]);
     const old = await seen(id);
     expect(await retire(review, old)).toBe('done');
     expect(await retire(review, old)).toBe('changed');
   });
 });
 
+describe('undoing', () => {
+  const PROPOSED = {
+    status: 'proposed',
+    key: 'teste',
+    kind: 'decision',
+    title: 'Teste teste',
+    body: 'Um texto fictício.',
+  };
+
+  it.each([
+    ['an approval with changes', approved],
+    ['a rejection', rejected],
+  ])('%s brings the proposal back as it was, with nothing to be found by', async (_, start) => {
+    const id = await start();
+    expect(await undo(review, [await seen(id)])).toEqual({ outcome: 'done', restored: [] });
+    expect(await getFact(review, id)).toMatchObject({ ...PROPOSED, approved_on: null, days_left: 30 });
+    const left = `SELECT (SELECT count(*)::int FROM brain.passage WHERE fact_id = '${id}') AS passages,
+                         (SELECT count(*)::int FROM brain.decision WHERE fact_id = '${id}') AS decisions`;
+    expect(await db.as('owner', left)).toEqual([{ passages: 0, decisions: 0 }]);
+    // And it can be decided again.
+    expect(await approve(review, await seen(id), fields(), [])).toBe('done');
+  });
+
+  it('a replacement puts the old facts back in use', async () => {
+    const old = await approved();
+    const id = await propose();
+    await approve(review, await seen(id), fields(), [await seen(old)]);
+    expect(await undo(review, [await seen(id)])).toEqual({ outcome: 'done', restored: [old] });
+    expect(await statuses(old, id)).toEqual(['approved', 'proposed']);
+    expect(await getFact(review, old)).toMatchObject({ superseded_on: null, replaced: false });
+    const passages = `SELECT count(*)::int AS count FROM brain.passage WHERE fact_id = '${old}'`;
+    expect(await db.as('owner', passages)).toEqual([{ count: 1 }]);
+  });
+
+  it('does nothing when another fact has the key of the old one by now', async () => {
+    const old = await approved();
+    const id = await propose();
+    await approve(review, await seen(id), fields(), [await seen(old)]);
+    await set(id, `key = 'teste_b'`);
+    const other = await approved();
+    expect(await undo(review, [await seen(id)])).toEqual({ outcome: 'key_taken', restored: [] });
+    expect(await statuses(old, id, other)).toEqual(['superseded', 'approved', 'approved']);
+  });
+
+  it('does nothing when one of several is not as the owner saw it', async () => {
+    const [first, second] = [await propose('teste_a'), await propose('teste_b')];
+    await reject(review, [await seen(first), await seen(second)]);
+    const both = [await seen(first), await seen(second)];
+    await set(second, `title = 'Mudou'`);
+    expect(await undo(review, both)).toEqual({ outcome: 'changed', restored: [] });
+    expect(await statuses(first, second)).toEqual(['rejected', 'rejected']);
+    expect((await undo(review, [await seen(first), await seen(second)])).outcome).toBe('done');
+    expect(await statuses(first, second)).toEqual(['proposed', 'proposed']);
+  });
+
+  it('works once, and not on what went out of use', async () => {
+    const id = await rejected();
+    const before = await seen(id);
+    expect((await undo(review, [before])).outcome).toBe('done');
+    expect((await undo(review, [before])).outcome).toBe('changed');
+    expect((await undo(review, [await seen(id)])).outcome).toBe('changed');
+    expect((await undo(review, [await seen(await superseded('teste_b'))])).outcome).toBe('changed');
+    expect((await undo(review, [])).outcome).toBe('changed');
+  });
+});
+
+it('puts a fact back in use, in the place of the one that has its key', async () => {
+  const old = await approved();
+  const id = await propose();
+  await approve(review, await seen(id), fields(), [await seen(old)]);
+  expect(await restore(review, await seen(old), [])).toBe('key_taken');
+  expect(await restore(review, await seen(old), [await seen(id)])).toBe('done');
+  expect(await statuses(old, id)).toEqual(['approved', 'superseded']);
+  expect(await getFact(review, old)).toMatchObject({ title: 'Outro', superseded_on: null, replaced: false });
+  expect(await restore(review, await seen(old), [])).toBe('changed');
+});
+
 it('clears what expired with its conversation, and leaves one that is still evidence', async () => {
-  const [expired, evidence, pending] = [await propose(), await propose(), await propose()];
+  const [expired, evidence, pending, decided] = [
+    await propose(),
+    await propose(),
+    await propose(),
+    await approved('teste_b'),
+  ];
   await db.as(
     'owner',
     `INSERT INTO brain.evidence SELECT (SELECT id FROM brain.fact WHERE key = 'forno_principal'), source_id, 'supports'
      FROM brain.fact WHERE id = '${evidence}'`,
   );
+  await db.as('owner', `DELETE FROM brain.decision WHERE decided_at < now() - interval '1 day'`);
   await set(expired, 'expires_at = now()');
   await set(evidence, 'expires_at = now()');
-  expect(await clearExpired(review)).toEqual({ facts: 2, sources: 1 });
+  expect(await clearExpired(review)).toEqual({ facts: 2, sources: 1, decisions: 0 });
   expect(await statuses(expired, evidence, pending)).toEqual([undefined, undefined, 'proposed']);
-  expect(await clearExpired(review)).toEqual({ facts: 0, sources: 0 });
+  // What was proposed goes away when it cannot be brought back. The fact stays.
+  await age(decided, '1 day');
+  expect(await clearExpired(review)).toEqual({ facts: 0, sources: 0, decisions: 1 });
+  expect(await statuses(decided)).toEqual(['approved']);
   await db.as(
     'owner',
     `DELETE FROM brain.evidence USING brain.source WHERE source.id = source_id AND source.title = 'conversa (test)'`,
   );
+});
+
+it('reads the queue with the oldest first, what is in use about each subject, and the last decision', async () => {
+  const since = new Date(Date.now() - 60_000);
+  const old = await approved('teste_a');
+  const similar = await approved('teste_a_2');
+  const [first, second, third] = [
+    await propose('teste_a'),
+    await propose('teste_b'),
+    await propose('teste_c'),
+  ];
+  await reject(review, [await seen(second), await seen(third)]);
+  const queue = await readQueue(review, since, second);
+  const mine = queue.proposals.filter(({ source }) => source === 'conversa (test)');
+  expect(mine.map(({ id }) => id)).toEqual([first]);
+  expect(mine[0]?.related).toMatchObject([
+    { id: old, key: 'teste_a', body: 'Um texto revisto.' },
+    { id: similar, key: 'teste_a_2', body: null },
+  ]);
+  expect(queue).toMatchObject({ sitting: 4, approvals: 2, today: 4 });
+  expect(queue.done.map(({ id, can_undo }) => [id, can_undo]).sort()).toEqual(
+    [second, third].sort().map((id) => [id, true]),
+  );
+  expect(await readQueue(review, new Date(Date.now() + 60_000), null)).toMatchObject({
+    sitting: 0,
+    done: [],
+  });
 });

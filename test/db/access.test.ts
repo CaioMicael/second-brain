@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DOCUMENTS, HIDDEN_DOCUMENTS, HIDDEN_PROJECTS, PROJECTS } from '../../db/seed/documents.ts';
-import { HIDDEN_EVIDENCE, HIDDEN_FACTS, VISIBLE_EVIDENCE, VISIBLE_FACTS } from '../../db/seed/facts.ts';
+import {
+  HIDDEN_DECISION,
+  HIDDEN_EVIDENCE,
+  HIDDEN_FACTS,
+  VISIBLE_EVIDENCE,
+  VISIBLE_FACTS,
+} from '../../db/seed/facts.ts';
 import { seedId } from '../../db/seed.ts';
 import type { Query } from '../../src/database.ts';
 import { proposeMemory, readMemory } from '../../src/memory.ts';
@@ -29,7 +35,13 @@ const approved = VISIBLE_FACTS.find(({ key }) => key === 'forno_principal');
 const approvedId = seedId(`fact ${approved?.key}/${approved?.title}`);
 const sourceId = seedId(`source ${approved?.key}/${approved?.title}`);
 
-const HIDDEN = [...HIDDEN_FACTS, ...HIDDEN_DOCUMENTS, ...HIDDEN_PROJECTS, ...HIDDEN_EVIDENCE];
+const HIDDEN = [
+  ...HIDDEN_FACTS,
+  ...HIDDEN_DOCUMENTS,
+  ...HIDDEN_PROJECTS,
+  ...HIDDEN_EVIDENCE,
+  HIDDEN_DECISION,
+];
 const hiddenIds = [
   ...HIDDEN_FACTS.map(({ key, title }) => seedId(`fact ${key}/${title}`)),
   ...HIDDEN_DOCUMENTS.map(({ key, version }) => seedId(`document ${key} ${version ?? 1}`)),
@@ -82,7 +94,8 @@ describe('what the MCP role can read', () => {
     expect(await readMemory(mcp, id)).toBeNull();
   });
 
-  it.each(['usage', 'migration'])('cannot read brain.%s', async (table) => {
+  // Decisions keep what the owner took out of a proposal.
+  it.each(['decision', 'usage', 'migration'])('cannot read brain.%s', async (table) => {
     expect(await codeOf(db.as('brain_mcp', `SELECT * FROM brain.${table}`))).toBe(PERMISSION_DENIED);
   });
 
@@ -174,6 +187,7 @@ describe('what the MCP role can write', () => {
     ['edit a document', `UPDATE brain.document SET body = 'x'`],
     ['edit a project', `UPDATE brain.project SET next_step = 'x'`],
     ['erase the usage record', 'DELETE FROM brain.usage'],
+    ['undo a decision', 'DELETE FROM brain.decision'],
   ])('cannot %s', async (_, sql) => {
     expect(await codeOf(db.dryRun('brain_mcp', sql))).toBe(PERMISSION_DENIED);
   });
@@ -284,6 +298,11 @@ describe('what the review role can read', () => {
     },
   );
 
+  it('sees what was proposed, before the owner edited it', async () => {
+    const rows = await db.as('brain_review', 'SELECT body FROM brain.decision');
+    expect(rows).toContainEqual({ body: HIDDEN_DECISION.body });
+  });
+
   it.each(['document', 'project'])('finds brain.%s empty', async (table) => {
     expect(await db.as('brain_review', `SELECT * FROM brain.${table}`)).toEqual([]);
   });
@@ -343,7 +362,7 @@ describe('what the review role can write', () => {
 
 describe('what the backup role can do', () => {
   // The rows that everyone else is kept away from are the ones that would be missed only on the day of the disaster.
-  it.each(['source', 'fact', 'evidence', 'document', 'project', 'usage', 'migration'])(
+  it.each(['source', 'fact', 'decision', 'evidence', 'document', 'project', 'usage', 'migration'])(
     'reads every row of brain.%s',
     async (table) => {
       await db.as(
@@ -374,6 +393,7 @@ describe('what the backup role can do', () => {
     ],
     ['edit a fact', `UPDATE brain.fact SET body = 'x'`],
     ['delete a fact', 'DELETE FROM brain.fact'],
+    ['undo a decision', 'DELETE FROM brain.decision'],
     ['empty the table', 'TRUNCATE brain.fact CASCADE'],
     ['lock a fact', 'SELECT * FROM brain.fact FOR UPDATE'],
     ['edit a document', `UPDATE brain.document SET body = 'x'`],
@@ -450,6 +470,7 @@ describe('the catalog', () => {
     expect(await privileges('brain_review')).toEqual({
       'schema brain': 'USAGE',
       'local_date()': 'EXECUTE',
+      decision: 'DELETE,SELECT',
       document: 'SELECT',
       evidence: 'SELECT',
       fact: 'DELETE,SELECT',
@@ -465,7 +486,9 @@ describe('the catalog', () => {
         'status',
         'approved_at',
         'superseded_at',
+        'replaced_by',
       ]),
+      ...columns('decision', 'INSERT', ['fact_id', 'key', 'kind', 'title', 'body']),
       ...columns('passage', 'INSERT', ['fact_id', 'document_id', 'project_id', 'position', 'title', 'body']),
       ...columns('passage', 'UPDATE', ['embedding', 'embedding_model']),
     });
@@ -474,6 +497,7 @@ describe('the catalog', () => {
   it('gives the backup role exactly these privileges', async () => {
     expect(await privileges('brain_backup')).toEqual({
       'schema brain': 'USAGE',
+      decision: 'SELECT',
       document: 'SELECT',
       evidence: 'SELECT',
       fact: 'SELECT',

@@ -5,6 +5,7 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createVitest, type TestSpecification, type Vitest } from 'vitest/node';
+import { readMigrations } from '../../db/migrate.ts';
 import { openTestDatabase, saveSnapshot } from '../support/database.ts';
 
 const ROLES = ['brain_mcp', 'brain_review', 'brain_backup'];
@@ -13,6 +14,21 @@ const TABLE_PRIVILEGES = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'R
 const CURRENT = 'daterange(valid_from, valid_to) @> brain.local_date()';
 const LINKED = 'id IN (SELECT source_id FROM brain.fact) OR id IN (SELECT source_id FROM brain.evidence)';
 const IN_USE = `status IN ('approved', 'superseded')`;
+const SAME_WORDS =
+  '(fact.key, fact.kind, fact.title, fact.body) IS NOT DISTINCT FROM (decision.key, decision.kind, decision.title, decision.body)';
+
+const CHECK_CHANGE = readMigrations()
+  .map(
+    ({ sql }) => /CREATE FUNCTION brain\.check_change[\s\S]*?LANGUAGE[\s\S]*?\nEND;\n[^\n]*;/.exec(sql)?.[0],
+  )
+  .find(Boolean);
+/** The function that says what may happen to a fact, with a piece of it changed. */
+function inCheckChange(piece: string, other = ''): string {
+  if (!CHECK_CHANGE?.includes(piece)) throw new Error(`brain.check_change() does not have: ${piece}`);
+  return CHECK_CHANGE.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace(piece, () => other);
+}
+/** Lets one more change through, next to one that is allowed. */
+const alsoAllow = (allowed: string, change: string) => inCheckChange(allowed, `${allowed}, ${change}`);
 
 /** One condition less in each policy, and the protections that are neither a policy nor a privilege. */
 const WRITTEN: [name: string, sql: string][] = [
@@ -67,21 +83,8 @@ const WRITTEN: [name: string, sql: string][] = [
   ]),
   ...(
     [
-      [
-        'decide, sensitivity',
-        'review_decide ON brain.fact',
-        `${IN_USE} OR (status = 'proposed' AND expires_at > now())`,
-      ],
-      [
-        'decide, expired',
-        'review_decide ON brain.fact',
-        `sensitivity <> 'restricted' AND (${IN_USE} OR status = 'proposed')`,
-      ],
-      [
-        'decide, rejected',
-        'review_decide ON brain.fact',
-        `sensitivity <> 'restricted' AND (${IN_USE} OR (status IN ('proposed', 'rejected') AND expires_at > now()))`,
-      ],
+      ['decide, sensitivity', 'review_decide ON brain.fact', `${IN_USE} OR expires_at > now()`],
+      ['decide, expired', 'review_decide ON brain.fact', `sensitivity <> 'restricted'`],
       ['clear, status', 'review_clear ON brain.fact', 'expires_at <= now()'],
       ['clear, not expired', 'review_clear ON brain.fact', `status IN ('proposed', 'rejected')`],
     ] as const
@@ -89,6 +92,27 @@ const WRITTEN: [name: string, sql: string][] = [
     `policy condition: review, ${name}`,
     `ALTER POLICY ${policy} USING (${rule})`,
   ]),
+  ...(
+    [
+      ['still waiting', SAME_WORDS],
+      ['same words', `status = 'proposed'`],
+    ] as const
+  ).map(([name, rule]): [string, string] => [
+    `policy condition: what was proposed, ${name}`,
+    `ALTER POLICY review_decide ON brain.decision
+     WITH CHECK (EXISTS (SELECT FROM brain.fact WHERE id = fact_id AND ${rule}))`,
+  ]),
+  ['change: undone after a day', inCheckChange(` AND decided_at > now() - interval '1 day'`)],
+  ['change: undone without a decision', inCheckChange('IF NOT FOUND THEN', 'IF false THEN')],
+  ['change: undone, and still found', inCheckChange('DELETE FROM brain.passage WHERE fact_id = OLD.id;')],
+  ['change: undone, and still with a date', inCheckChange('NEW.approved_at := NULL;')],
+  ['change: approved to rejected', alsoAllow(`'proposed to rejected'`, `'approved to rejected'`)],
+  ['change: rejected to approved', alsoAllow(`'superseded to approved'`, `'rejected to approved'`)],
+  ['change: out of use to proposed', alsoAllow(`'rejected to proposed'`, `'superseded to proposed'`)],
+  ['change: out of use to rejected', alsoAllow(`'superseded to approved'`, `'superseded to rejected'`)],
+  ['change: proposal edited', alsoAllow(`'superseded to approved'`, `'proposed to proposed'`)],
+  ['change: rejected edited', alsoAllow(`'superseded to approved'`, `'rejected to rejected'`)],
+  ['change: out of use edited', alsoAllow(`'superseded to approved'`, `'superseded to superseded'`)],
   ['view: runs as its owner', 'ALTER VIEW brain.memory SET (security_invoker = false)'],
   ['function: refresh_passages as its owner', 'ALTER FUNCTION brain.refresh_passages SECURITY DEFINER'],
   ['function: restrict_sources as its owner', 'ALTER FUNCTION brain.restrict_sources SECURITY DEFINER'],
@@ -127,6 +151,14 @@ const WRITTEN: [name: string, sql: string][] = [
     'constraint: superseded fact has a date',
     'ALTER TABLE brain.fact DROP CONSTRAINT superseded_fact_has_date',
   ],
+  ...[
+    'fact.only_superseded_is_replaced',
+    'fact.proposal_expires_in_a_month',
+    'source.source_has_real_date',
+  ].map((name): [string, string] => {
+    const [table, constraint] = name.split('.');
+    return [`constraint: ${constraint}`, `ALTER TABLE brain.${table} DROP CONSTRAINT ${constraint}`];
+  }),
   ['constraint: one approved document', 'DROP INDEX brain.one_approved_document_per_key'],
 ];
 

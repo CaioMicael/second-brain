@@ -164,6 +164,12 @@ describe.skipIf(ON_NEON)('a copy that is not complete is neither stored nor anno
       'Restored, but not equal to the original: project',
     ],
     [
+      'what was proposed is missing',
+      ['', ''],
+      lose(/INSERT INTO brain\.decision [\s\S]*?\);\n/),
+      'Restored, but not equal to the original: decision',
+    ],
+    [
       'the end is missing',
       ['', ''],
       (source: Source) => run({ ...source, dump: async () => (await source.dump()).slice(0, -20_000) }),
@@ -194,7 +200,7 @@ describe.skipIf(ON_NEON)('a copy that is not complete is neither stored nor anno
       'the policies apply to the backup',
       ['ALTER ROLE brain_backup NOBYPASSRLS', 'ALTER ROLE brain_backup BYPASSRLS'],
       run,
-      'brain_backup cannot read all of brain.document. A migration has to allow it.',
+      'brain_backup cannot read all of brain.decision. A migration has to allow it.',
     ],
     [
       'the migrations of the database are others',

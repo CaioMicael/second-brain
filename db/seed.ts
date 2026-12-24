@@ -2,7 +2,13 @@
 import { createHash } from 'node:crypto';
 import { type Database, withOwner } from './connect.ts';
 import { DOCUMENTS, HIDDEN_DOCUMENTS, HIDDEN_PROJECTS, PROJECTS } from './seed/documents.ts';
-import { HIDDEN_EVIDENCE, HIDDEN_FACTS, VISIBLE_EVIDENCE, VISIBLE_FACTS } from './seed/facts.ts';
+import {
+  HIDDEN_DECISION,
+  HIDDEN_EVIDENCE,
+  HIDDEN_FACTS,
+  VISIBLE_EVIDENCE,
+  VISIBLE_FACTS,
+} from './seed/facts.ts';
 
 /** What the tests call themselves when they search and propose. */
 export const TEST_CLIENTS = ['test', 'client.example'];
@@ -13,10 +19,18 @@ export function seedId(name: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-const facts = [...VISIBLE_FACTS, ...HIDDEN_FACTS].map((fact) => {
-  const name = `${fact.key}/${fact.title}`;
-  return { ...fact, id: seedId(`fact ${name}`), source_id: seedId(`source ${name}`) };
-});
+const factId = ({ key, title }: { key: string; title: string }) => seedId(`fact ${key}/${title}`);
+const facts = [...VISIBLE_FACTS, ...HIDDEN_FACTS].map((fact) => ({
+  ...fact,
+  id: factId(fact),
+  source_id: seedId(`source ${fact.key}/${fact.title}`),
+  replaced_by: fact.replaced && idOf(fact.key),
+}));
+/** The visible fact with this key, or the hidden one if there is no other. */
+function idOf(key: string): string | undefined {
+  const fact = [...VISIBLE_FACTS, ...HIDDEN_FACTS].find((candidate) => candidate.key === key);
+  return fact && factId(fact);
+}
 const documents = [...DOCUMENTS, ...HIDDEN_DOCUMENTS].map((document) => ({
   ...document,
   id: seedId(`document ${document.key} ${document.version ?? 1}`),
@@ -28,7 +42,7 @@ const projects = [...PROJECTS, ...HIDDEN_PROJECTS].map((project) => ({
 const evidence = [...VISIBLE_EVIDENCE, ...HIDDEN_EVIDENCE].map((source) => ({
   ...source,
   id: seedId(`source ${source.title}`),
-  fact_id: facts.find(({ key }) => key === source.fact)?.id,
+  fact_id: idOf(source.fact),
 }));
 const sources = [
   ...facts.map(({ source_id, source, dated }) => ({ id: source_id, title: source, dated })),
@@ -73,17 +87,24 @@ export async function seed(database: Database): Promise<void> {
     );
     await insert(
       `INSERT INTO brain.fact (id, key, kind, title, body, basis, sensitivity, status, valid_from, valid_to,
-                               source_id, expires_at, approved_at, superseded_at)
+                               source_id, expires_at, approved_at, superseded_at, replaced_by)
        SELECT id, key, kind, title, body, coalesce(basis, 'stated'), coalesce(sensitivity, 'personal'),
               coalesce(status, 'approved'), valid_from, valid_to, source_id,
               CASE status WHEN 'proposed' THEN now() + interval '30 days' END,
               CASE WHEN coalesce(status, 'approved') IN ('approved', 'superseded') THEN now() END,
-              CASE status WHEN 'superseded' THEN now() END
+              CASE status WHEN 'superseded' THEN now() END, replaced_by
        FROM jsonb_to_recordset($1::jsonb) AS x (id uuid, key text, kind text, title text, body text, basis text,
-         sensitivity text, status text, valid_from date, valid_to date, source_id uuid)
+         sensitivity text, status text, valid_from date, valid_to date, source_id uuid, replaced_by uuid)
        -- Otherwise the proposal among them would expire in a database that is a month old.
-       ON CONFLICT (id) DO UPDATE SET expires_at = excluded.expires_at`,
+       ON CONFLICT (id) DO UPDATE SET expires_at = excluded.expires_at, created_at = excluded.created_at`,
       facts,
+    );
+    await insert(
+      `INSERT INTO brain.decision (fact_id, title, body, decided_at)
+       SELECT fact_id, title, body, now() - interval '2 days'
+       FROM jsonb_to_recordset($1::jsonb) AS x (fact_id uuid, title text, body text)
+       ON CONFLICT DO NOTHING`,
+      [{ ...HIDDEN_DECISION, fact_id: idOf(HIDDEN_DECISION.fact) }],
     );
     await insert(
       `INSERT INTO brain.evidence (fact_id, source_id, relation)
