@@ -34,6 +34,16 @@ npm ci
 
 ### 2. Preparar o banco de produção
 
+O CLI do Neon precisa estar instalado e a pasta, ligada ao seu projeto. Se for a primeira vez nesta máquina:
+
+```sh
+npm install -g neon
+neon login
+neon link
+```
+
+O `neon link` pergunta a organização e o projeto. Depois:
+
 ```sh
 neon checkout production
 neon status
@@ -64,7 +74,7 @@ O que cada um faz:
 ### 3. Gravar o segredo do servidor
 
 ```sh
-npx wrangler secret bulk .env.brain_mcp.production
+npm run secret:server:database
 ```
 
 O servidor antigo ignora esse segredo, então nada muda ainda. Depois apague o arquivo:
@@ -107,12 +117,13 @@ do `production`:** ele nasceria com as suas memórias e com as mesmas senhas. Pa
    deve falar dos nove anos como contadora. Essa pergunta só funciona com a busca por sentido.
 3. Peça: "Proponha uma memória: a Helena quer testar esmalte azul em abril." Depois peça: "Procure esmalte azul em
    abril." A proposta **não** pode aparecer.
-4. Abra a página de aprovação no celular, entre com o GitHub e toque na proposta. Preencha o que faltar e toque em
-   **Aprovar**.
+4. Abra a página de aprovação no celular e entre com o GitHub. Ache a proposta, que pode não ser a primeira: use
+   **Ver todas**. Toque em **Aprovar**.
 5. Peça de novo ao Claude: "Procure esmalte azul em abril." Agora o fato **deve** aparecer.
-6. Peça: "Proponha uma memória com a chave forno_principal: o forno agora é de 120 litros." Na página, a proposta deve
-   aparecer comparada com o que vale hoje. Toque em **Rejeitar**.
-7. Rode `npx wrangler tail` e faça mais uma busca. Não pode aparecer `database_error` nem `embedding_failed`.
+6. Na página, toque em **Desfazer**, na faixa do topo. A proposta volta para a fila, e a busca deixa de achar o fato.
+7. Peça: "Proponha uma memória com a chave forno_principal: o forno agora é de 120 litros." Na página, ela deve aparecer
+   com o título **Isto mudou?**, ao lado do que está guardado. Toque em **Manter o atual**.
+8. Rode `npx wrangler tail` e faça mais uma busca. Não pode aparecer `database_error` nem `embedding_failed`.
 
 Depois de alguns minutos parado, a primeira busca e a primeira página demoram cerca de um segundo a mais, porque o Neon
 grátis desliga o banco quando ele não é usado.
@@ -146,7 +157,7 @@ neon checkout dev
 ```
 
 Ele apaga só o que o `db:seed` criou e mostra quantas linhas de outra origem ficaram. O que você propôs durante o teste
-fica: na página de aprovação, rejeite o que está pendente e tire de uso o que aprovou.
+fica: na página de aprovação, rejeite o que está pendente e, em **Memória**, tire de uso o que aprovou.
 
 ## Publicar a página de aprovação
 
@@ -185,11 +196,11 @@ Um por vez. Cole o valor quando o comando pedir:
 npm run secret:review -- GITHUB_CLIENT_ID
 npm run secret:review -- GITHUB_CLIENT_SECRET
 npm run secret:review -- ALLOWED_GITHUB_USER_ID
-npx wrangler secret bulk .env.brain_review.production -c wrangler.review.jsonc
+npm run secret:review:database
 ```
 
-- **Não esqueça o `-c wrangler.review.jsonc` no último.** Sem ele, a senha iria para o servidor MCP. O
-  `secret:review` já inclui essa parte.
+- O último grava a senha do banco. **Use o comando pronto**, e não o `wrangler secret bulk` direto: sem a opção
+  `-c wrangler.review.jsonc`, a senha iria para o servidor MCP.
 - O `ALLOWED_GITHUB_USER_ID` é o mesmo número do servidor (veja o
   [passo 4](#4-descobrir-o-seu-id-numérico-do-github)).
 
@@ -213,10 +224,19 @@ no lugar certo.
 
 1. Abra o endereço da página no celular e toque em **Entrar com o GitHub**.
 2. Na primeira vez, o GitHub pede para você autorizar o App. Ele só vê o seu perfil público.
-3. Deve aparecer a lista de propostas. Com os dados fictícios, já há uma, sobre aulas às sextas. Salve o endereço nos
-   favoritos ou na tela inicial.
+3. Deve aparecer uma proposta. Com os dados fictícios, já há uma, sobre aulas às sextas, com o título **Isto mudou?**,
+   porque existe outro fato sobre o mesmo assunto. Salve o endereço nos favoritos ou na tela inicial.
 
 A sessão dura uma hora. Depois disso, um toque em **Entrar com o GitHub** costuma bastar.
+
+### 5. Conhecer a página
+
+- **Uma proposta por vez.** Aprovar ou rejeitar leva à próxima. **Decidir depois** só pula, sem gravar nada.
+- **Desfazer** fica na faixa do topo e, para as outras decisões do dia, em **⋯ > Decididas hoje**. Vale por 24 horas e
+  enquanto a proposta não vence. Depois disso, um fato aprovado só pode ser tirado de uso.
+- **Não existe aprovar várias.** Rejeitar várias, sim: em **Ver todas > Selecionar** ou em **⋯ > Rejeitar todas**.
+- **Faixa vermelha:** o texto tem partes escondidas ou letras de outro alfabeto. Na dúvida, rejeite.
+- **Fora de uso:** onde ficam os fatos trocados e os que você tirou. O Claude não vê, e dá para voltar a usar.
 
 ## Primeira publicação do servidor
 
@@ -357,7 +377,8 @@ painel.
   próprio servidor, sem consultas nem textos.
 - **CPU:** **Workers & Pages > second-brain > Metrics**, no gráfico de **CPU time**. Estouro do limite aparece como
   `Exceeded CPU limit` em **Errors by outcome**.
-- **Limpeza diária:** às 6h, a página apaga as propostas que venceram, inclusive as rejeitadas. O evento é
+- **Limpeza diária:** às 6h, a página apaga as propostas que venceram, inclusive as rejeitadas, e o texto original das
+  que foram decididas há mais de um dia. Também refaz a busca por sentido que tiver faltado. O evento é
   `review_cleared`.
 
 ## Se o Claude não conectar
@@ -395,8 +416,12 @@ painel.
    - `account_not_allowed`: é outra conta do GitHub, ou o ID está errado.
 4. **"Pedido recusado":** a página foi aberta antes de um novo login. Volte ao início e repita.
 5. **"O banco não respondeu":** o `database_error` do log diz o motivo, como na lista acima.
-6. **"Só é achado pelas mesmas palavras":** a Workers AI falhou na hora de aprovar. O fato vale. Toque em **Preparar
-   agora**, ou espere até as 21h se a cota do dia acabou.
+6. **"Só é achado pelas mesmas palavras"**, em **Memória**: a Workers AI falhou na hora de aprovar. O fato vale. Toque em
+   **Preparar agora** ou espere: a limpeza das 6h tenta de novo.
+7. **"Este assunto já é de um fato reservado":** a página não pode mostrar esse fato, mas dois fatos não podem ter o mesmo
+   assunto. Aprove com o nome sugerido ou escolha outro.
+8. **"Não deu para desfazer":** o fato mudou depois, já passou um dia ou outro fato ocupou o assunto. Nada mudou. Em
+   **Memória**, tire de uso ou corrija.
 
 ## Cortar o acesso ou apagar tudo
 
@@ -413,9 +438,17 @@ painel.
 - **Cortar o acesso à página de aprovação:** `npx wrangler secret delete ALLOWED_GITHUB_USER_ID -c wrangler.review.jsonc`.
   Vale na hora, também para quem já entrou. Para encerrar só as sessões abertas, gere outro segredo no OAuth App da
   página e grave com `npm run secret:review -- GITHUB_CLIENT_SECRET`.
-- **Cortar só o acesso ao banco:** com o branch `production` selecionado, rode
-  `npm run db:password -- brain_mcp --production` (ou `brain_review`, para a página) e não grave a senha nova no Worker.
-  A antiga para de valer.
+- **Cortar só o acesso ao banco:** crie uma senha nova e não a grave no Worker. A antiga para de valer na hora. Depois
+  apague o arquivo com a senha e volte para o desenvolvimento:
+
+  ```sh
+  neon checkout production
+  npm run db:password -- brain_mcp --production
+  rm .env.brain_mcp.production
+  neon checkout dev
+  ```
+
+  Para a página de aprovação, use `brain_review` nos dois lugares.
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
   2. Para as cópias, apague os arquivos e a chave no Backblaze B2 e o repositório `second-brain-backup`.

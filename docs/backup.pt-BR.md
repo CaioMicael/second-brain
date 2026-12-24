@@ -259,7 +259,8 @@ disco, então apague depois.
 
 ## Apagar um fato já
 
-Tirar de uso na página não apaga. Para apagar mesmo:
+Tirar de uso na página não apaga. E, quando você corta algo de uma proposta antes de aprovar, o texto original ainda fica
+no banco por um ou dois dias, para dar para desfazer. Para apagar mesmo:
 
 1. No painel do Neon, no branch `production`, abra o **SQL Editor** e ache o ID:
 
@@ -267,7 +268,8 @@ Tirar de uso na página não apaga. Para apagar mesmo:
    SELECT id, status, title FROM brain.fact WHERE title ILIKE '%palavra%' OR body ILIKE '%palavra%';
    ```
 
-2. Apague o fato, as buscas que o encontraram e as fontes que ficaram sem uso. Troque `ID` nos dois lugares:
+2. Apague o fato, as buscas que o encontraram e as fontes que ficaram sem uso. O texto que tinha sido proposto vai junto.
+   Troque `ID` nos dois lugares:
 
    ```sql
    BEGIN;

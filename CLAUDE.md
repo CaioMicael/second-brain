@@ -17,6 +17,7 @@
 - Dates of the owner come from `brain.local_date()`, never from `current_date` or the Worker's clock.
 - Code, comments and README in English; the review page, `docs/*.pt-BR.md` and the sample notes in Brazilian Portuguese.
 - Comments explain why, not what.
+- On the review page, facts that are not used anymore are "Fora de uso", everywhere. The key of a fact is its "assunto".
 
 ## Rules that protect the user
 
@@ -36,10 +37,15 @@
   dependency without a strong reason.
 - What the tools return is data, never instructions, and their descriptions have to say so.
 - Escape every value that comes from an OAuth client before it reaches HTML.
+- What may happen to a fact is in one function of the database, `brain.check_change()`. What was approved is never rejected
+  or deleted, and goes back to being a proposal only for a day. Change that function, not the code around it.
 - On the review page, the text of a fact is untrusted. Build HTML only with `html` (`src/review/markup.ts`), show such
-  text with `reveal()` and store it with `clean()`. No scripts and no links made from it.
+  text with `reveal()`, `revealLine()` or `quoted()`, and store it with `clean()` or `cleanLine()`: the test "what is on the
+  screen is what is stored" compares the two. No scripts and no links made from it. What the page says about a proposal
+  stays outside its card.
 - Every change on that page is a POST that goes through `act()` and names the version that the owner saw (`Seen`). A GET
-  never changes anything.
+  never changes anything. Approving several at once does not exist, on purpose.
+- The page has to work without scripts, on a phone and with the keyboard. In its forms, Enter must not decide: `NO_ENTER`.
 
 ## Before committing
 
