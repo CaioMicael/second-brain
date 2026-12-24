@@ -17,7 +17,7 @@ import { OWNER_ID } from './support/secrets';
 
 const NOBODY = '00000000-0000-4000-8000-000000000000';
 const PAGES = [
-  ...['/', `/?p=${NOBODY}`, '/all', '/all?pick=1', '/today', '/stop', '/reject?all=1'],
+  ...['/', `/?p=${NOBODY}`, '/all', '/all?pick=1', '/recent', '/stop', '/reject?all=1'],
   ...['/facts', '/facts?old=1', `/facts/${NOBODY}`, `/proposals/${NOBODY}`, '/anything'],
 ];
 const FORMS = ['/reject', '/undo', '/embed', '/logout', `/proposals/${NOBODY}`, `/facts/${NOBODY}`];

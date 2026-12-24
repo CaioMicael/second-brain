@@ -713,18 +713,72 @@ describe('undoing', () => {
     const owner = await signedIn();
     const [first, second] = await proposeAll('Um', 'Dois', 'Três');
     await owner.press(await owner.press(await owner.see('/'), 'Aprovar'), 'Rejeitar');
-    const today = await owner.see('/today');
+    const today = await owner.see('/recent');
     expect(today.text).toMatch(/Rejeitada “Dois” Desfazer.*Aprovada “Um” Desfazer/);
     const form = today.forms.find(({ fields }) => fields.some(([, value]) => value.startsWith(`${first}:`)));
     const response = await owner.post('/undo', form?.fields ?? []);
     const page = await owner.see(response.headers.get('location') ?? '');
     expect(page.text).toContain('Voltou “Um”');
-    expect(page.text).toMatch(/Decididas hoje Rejeitada “Dois” Desfazer/);
+    expect(page.text).toMatch(/Decididas há pouco Rejeitada “Dois” Desfazer/);
     expect(page.text).not.toContain('Aprovada');
     expect(await Promise.all([first, second].map((id) => stored(String(id))))).toMatchObject([
       { status: 'proposed' },
       { status: 'rejected' },
     ]);
+  });
+
+  it('is offered for a whole day, also after midnight', async () => {
+    const owner = await signedIn();
+    const id = await approved(owner, { title: 'Ontem', key: 'ontem' });
+    await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '23 hours'`);
+    for (const path of ['/recent', '/facts', '/'])
+      expect((await owner.see(path)).text).toContain('Decididas há pouco 1');
+    const page = await owner.see('/recent');
+    expect(page.text).toContain('Aprovada “Ontem” Desfazer');
+    await owner.press(page, 'Desfazer');
+    expect(await stored(id)).toMatchObject({ status: 'proposed' });
+
+    const old = await approved(owner, { title: 'Anteontem', key: 'anteontem' });
+    await asOwner(
+      `UPDATE brain.decision SET decided_at = decided_at - interval '24 hours' WHERE fact_id = $1`,
+      [old],
+    );
+    expect((await owner.see('/recent')).text).toContain('Nenhuma decisão nas últimas 24 horas.');
+  });
+
+  it('is not offered after a correction, which it would throw away', async () => {
+    const owner = await signedIn();
+    const id = await approved(owner, { key: 'canoagem' });
+    const before = await owner.see('/recent');
+    await owner.press(await owner.see(`/facts/${id}?edit=1`), 'Guardar correção', {
+      body: 'Corrigido à mão.',
+    });
+    for (const path of ['/recent', `/?done=${id}`]) {
+      const page = await owner.see(path);
+      expect(page.forms.map(({ action }) => action)).not.toContain('/undo');
+    }
+    // Nor with a form that was made up.
+    for (const seen of ['', await seenNow(id)]) {
+      const page = await owner.press(before, 'Desfazer', seen ? { seen } : {});
+      expect(page.text).toContain('O fato mudou depois da decisão');
+    }
+    expect(await stored(id)).toMatchObject({ status: 'approved', body: 'Corrigido à mão.' });
+  });
+
+  it('brings back only what was replaced last, when a fact left and returned', async () => {
+    const owner = await signedIn();
+    await approved(owner, { title: 'Primeiro', key: 'canoagem' });
+    const id = await propose({ title: 'Segundo', key: 'canoagem' });
+    await owner.press(await owner.see(`/?p=${id}`), 'Trocar pelo novo');
+    const third = await propose({ title: 'Terceiro', key: 'canoagem' });
+    await owner.press(await owner.see(`/?p=${third}`), 'Trocar pelo novo');
+    await owner.press(await owner.see(`/facts/${id}`), 'Voltar a usar');
+    const page = await owner.press(await owner.see(`/?done=${id}`), 'Desfazer');
+    expect(page.text).toContain('Voltou “Segundo”');
+    const inUse = await asOwner(
+      `SELECT title FROM brain.fact WHERE key = 'canoagem' AND status = 'approved'`,
+    );
+    expect(inUse).toEqual([{ title: 'Terceiro' }]);
   });
 
   it('explains itself when it is too late, and changes nothing', async () => {
@@ -734,7 +788,9 @@ describe('undoing', () => {
     await asOwner(`UPDATE brain.decision SET decided_at = decided_at - interval '1 day'`);
     const late = await owner.press(page, 'Desfazer');
     expect(late.status).toBe(409);
-    expect(late.text).toContain('Não deu para desfazer O fato mudou depois da decisão, ou já passou um dia.');
+    expect(late.text).toContain(
+      'Não deu para desfazer O fato mudou depois da decisão, ou já se passaram 24 horas.',
+    );
     expect(await stored(id)).toMatchObject({ status: 'approved' });
   });
 
@@ -743,8 +799,8 @@ describe('undoing', () => {
     const oldId = await approved(owner, { key: 'canoagem' });
     const newId = await propose({ title: 'Nova', key: 'canoagem' });
     await owner.press(await owner.see(`/?p=${newId}`), 'Trocar pelo novo');
-    const edit = await owner.see(`/facts/${newId}?edit=1`);
-    await owner.press(edit, 'Guardar correção', { key: 'outro' });
+    // The page itself cannot do this: a correction ends the undoing.
+    await asOwner(`UPDATE brain.fact SET key = 'outro' WHERE id = $1`, [newId]);
     const third = await approved(owner, { title: 'Terceira', key: 'canoagem' });
     const page = await owner.press(await owner.see(`/?done=${newId}`), 'Desfazer');
     expect(page.status).toBe(409);
@@ -759,9 +815,9 @@ describe('undoing', () => {
   it('is not offered when the fact changed again, and a second tap is not a problem', async () => {
     const owner = await signedIn();
     const id = await approved(owner, { key: 'canoagem' });
-    const before = await owner.see('/today');
+    const before = await owner.see('/recent');
     await owner.press(await owner.see(`/facts/${id}`), 'Tirar de uso');
-    const today = await owner.see('/today');
+    const today = await owner.see('/recent');
     expect(today.text).toContain('Aprovada “Aula de canoagem” Já mudou depois');
     expect(today.forms.map(({ action }) => action)).toEqual(['/logout']);
     expect((await owner.click(before, 'Desfazer')).status).toBe(409);
@@ -791,12 +847,30 @@ describe('rejecting several', () => {
       { status: 'proposed' },
       { status: 'rejected' },
     ]);
-    expect((await owner.see('/today')).text).toContain('Decididas hoje 2 rejeitadas Desfazer');
+    expect((await owner.see('/recent')).text).toContain('Decididas há pouco 2 rejeitadas Desfazer');
     expect((await owner.press(done, 'Desfazer')).text).toContain('Voltaram 2 propostas');
     expect(await Promise.all([first, second, third].map(stored))).toMatchObject([
       { status: 'proposed' },
       { status: 'proposed' },
       { status: 'proposed' },
+    ]);
+  });
+
+  it('does not say that they came back when only some did, with a tab that stayed open', async () => {
+    const owner = await signedIn();
+    const ids = (await proposeAll('Um', 'Dois', 'Três')).sort();
+    const done = await owner.press(await owner.see('/reject?all=1'), 'Rejeitar as 3');
+    await owner.press(done, 'Desfazer');
+    // Undone, and all of them wait: a second tap.
+    expect((await owner.press(done, 'Desfazer')).text).toContain('Voltaram 3 propostas');
+    await owner.press(await owner.see(`/?p=${ids[2]}`), 'Rejeitar');
+    const stale = await owner.press(done, 'Desfazer');
+    expect(stale.status).toBe(409);
+    expect(stale.text).toContain('Não deu para desfazer');
+    expect(await Promise.all(ids.map(stored))).toMatchObject([
+      { status: 'proposed' },
+      { status: 'proposed' },
+      { status: 'rejected' },
     ]);
   });
 
@@ -1038,7 +1112,7 @@ describe('text from outside', () => {
       for (const path of ['/', '/all', '/all?pick=1', `/?p=${id}&edit=1`, `/reject?id=${id}`])
         pages.push(await owner.see(path));
       pages.push(await owner.press(pages[0] as Page, 'Aprovar'));
-      for (const path of ['/today', '/facts', `/facts/${id}`, `/facts/${id}?edit=1`])
+      for (const path of ['/recent', '/facts', `/facts/${id}`, `/facts/${id}?edit=1`])
         pages.push(await owner.see(path));
       const other = await propose({ ...proposal, key: 'canoagem' });
       pages.push(await owner.see(`/?p=${other}`));
@@ -1522,7 +1596,7 @@ it('logs decisions without their content', async () => {
   const owner = await signedIn();
   const secret = { title: 'Sigilo', text: 'O segredo é abacaxi.', key: 'fruta_secreta', quote: 'abacaxi' };
   await approved(owner, secret);
-  await owner.press(await owner.see('/today'), 'Desfazer');
+  await owner.press(await owner.see('/recent'), 'Desfazer');
   await owner.see('/facts?words=abacaxi');
   expect(events('review_action')).toEqual([
     { event: 'review_action', action: 'approve', result: 'done' },

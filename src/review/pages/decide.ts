@@ -1,5 +1,5 @@
 import { compare } from '../diff';
-import { type Decision, type Fact, type Fields, KINDS, PAGE_SIZE, type Queue, type Today } from '../facts';
+import { type Decision, type Fact, type Fields, KINDS, PAGE_SIZE, type Queue, type Recent } from '../facts';
 import { type Html, html, type Value } from '../markup';
 import { arrange, careFor, expiresSoon, holders, type Item } from '../queue';
 import type { Session } from '../session';
@@ -24,6 +24,7 @@ import {
   type Problem,
   plural,
   proof,
+  RECENT,
   remark,
   seenInput,
   state,
@@ -390,8 +391,7 @@ ${rows}
 }
 
 const SEE_MEMORY = linkButton('link', '/facts', 'Ver a memória');
-const seeToday = ({ today }: { today: number }) =>
-  today > 0 && linkButton('link', '/today', 'Decididas hoje');
+const seeRecent = ({ recent }: { recent: number }) => recent > 0 && linkButton('link', '/recent', RECENT);
 
 function nothingLeft(queue: Queue, left: number): Html {
   if (left === 0) {
@@ -401,7 +401,7 @@ function nothingLeft(queue: Queue, left: number): Html {
       'Quando você pedir ao Claude para guardar algo, a proposta aparece aqui.',
       {
         good: true,
-        buttons: [SEE_MEMORY, seeToday(queue)],
+        buttons: [SEE_MEMORY, seeRecent(queue)],
       },
     );
   }
@@ -409,7 +409,7 @@ function nothingLeft(queue: Queue, left: number): Html {
     buttons: [
       linkButton('strong big', '/', left === 1 ? 'Rever a que ficou' : `Rever as ${left}`),
       linkButton('outline big', '/stop', 'Parar por hoje'),
-      seeToday(queue),
+      seeRecent(queue),
     ],
   });
 }
@@ -422,19 +422,19 @@ function pause(queue: Queue, on: string): Html {
     buttons: [
       linkButton('strong big', on, 'Continuar'),
       linkButton('outline big', '/stop', 'Parar por hoje'),
-      seeToday(queue),
+      seeRecent(queue),
     ],
   });
 }
 
-export const stopPage = (session: Session, counts: { pending: number; today: number }): string =>
+export const stopPage = (session: Session, counts: { pending: number; recent: number }): string =>
   frame(
     { title: 'Por hoje é só', session, counts, tab: 'decide', layout: 'plain' },
     state(
       'later',
       'Por hoje é só.',
       `${counts.pending} ${plural(counts.pending, 'proposta continua', 'propostas continuam')} aqui para depois.`,
-      { buttons: [linkButton('outline big', '/', 'Voltar a decidir'), SEE_MEMORY, seeToday(counts)] },
+      { buttons: [linkButton('outline big', '/', 'Voltar a decidir'), SEE_MEMORY, seeRecent(counts)] },
     ),
   );
 
@@ -458,28 +458,28 @@ export function rejectPage(session: Session, queue: Queue, asked: string[] | 'al
   );
 }
 
-export function todayPage(session: Session, today: Today): string {
+export function recentPage(session: Session, recent: Recent): string {
   const groups = new Map<string, Decision[]>();
-  for (const decision of today.decisions) {
+  for (const decision of recent.decisions) {
     const group = groups.get(decision.moment);
     if (group) group.push(decision);
     else groups.set(decision.moment, [decision]);
   }
   const row = (made: Decision[]) => {
-    const undo = undoForm(session, made, html`<input type="hidden" name="from" value="today">`);
+    const undo = undoForm(session, made, html`<input type="hidden" name="from" value="recent">`);
     return html`<li>${banner(describe(made), undo || html` <span class="note">Já mudou depois</span>`)}</li>`;
   };
   return frame(
     {
-      title: 'Decididas hoje',
+      title: RECENT,
       session,
-      counts: today,
+      counts: recent,
       layout: 'plain',
-      banner: today.back === null ? null : cameBack(today.back),
+      banner: recent.back === null ? null : cameBack(recent.back),
     },
     html`<main class="page">${linkButton('link go-back', '/', 'Voltar', 'left')}
-<h1${FOCUS}>Decididas hoje</h1>
-${groups.size === 0 ? html`<p class="empty">Nenhuma decisão hoje.</p>` : html`<ul class="made">${[...groups.values()].map(row)}</ul>`}
+<h1${FOCUS}>${RECENT}</h1>
+${groups.size === 0 ? html`<p class="empty">Nenhuma decisão nas últimas 24 horas.</p>` : html`<ul class="made">${[...groups.values()].map(row)}</ul>`}
 </main>`,
   );
 }

@@ -4,17 +4,20 @@ import { DatabaseError, type Query } from '../../src/database.ts';
 import { proposeMemory } from '../../src/memory.ts';
 import {
   approve,
+  areWaiting,
   clearExpired,
+  correct,
   findRelated,
   getFact,
   readQueue,
+  readRecent,
   reject,
   restore,
   retire,
   type Seen,
   undo,
 } from '../../src/review/facts.ts';
-import { openTarget, type Target } from './target.ts';
+import { ON_NEON, openTarget, type Target } from './target.ts';
 
 let db: Target;
 beforeAll(async () => {
@@ -133,6 +136,39 @@ describe('what may happen to a fact', () => {
     await age(id, '1 hour');
     await expect(reached(move(id, 'proposed'))).rejects.toThrow('This decision can no longer be undone');
     expect(await undo(review, [await seen(id)])).toEqual({ outcome: 'changed', restored: [] });
+  });
+
+  // now() is the moment when a transaction began.
+  it('a transaction that stays open does not have more time', async () => {
+    // On Neon, opening the transaction takes a while too.
+    const wait = ON_NEON ? 2 : 0.2;
+    const soon = `clock_timestamp() + interval '${wait} seconds'`;
+    const late = (change: string) =>
+      db.dryRun(
+        'brain_review',
+        'SELECT now()',
+        `SELECT pg_sleep(${wait + 0.1})`,
+        `WITH changed AS (${change} RETURNING 1) SELECT count(*)::int AS count FROM changed`,
+      );
+    const id = await approved();
+    await db.as(
+      'owner',
+      `UPDATE brain.decision SET decided_at = ${soon} - interval '1 day' WHERE fact_id = '${id}'`,
+    );
+    await expect(late(move(id, 'proposed'))).rejects.toThrow('This decision can no longer be undone');
+    const waiting = await propose('teste_b');
+    await set(waiting, `expires_at = ${soon}`);
+    expect(await late(move(waiting, 'approved'))).toEqual([{ count: 0 }]);
+  });
+
+  it('a decision is final once the fact was corrected', async () => {
+    const id = await approved();
+    const before = await seen(id);
+    expect(await correct(review, before, { ...fields(), body: 'Corrigido.' })).toBe('done');
+    await expect(reached(move(id, 'proposed'))).rejects.toThrow('This decision can no longer be undone');
+    expect((await undo(review, [await seen(id)])).outcome).toBe('changed');
+    expect((await getFact(review, id))?.body).toBe('Corrigido.');
+    expect((await readRecent(review, null)).decisions.map((decision) => decision.id)).not.toContain(id);
   });
 
   it('what was approved without the page, like the first load of data, never becomes a proposal', async () => {
@@ -359,6 +395,44 @@ describe('undoing', () => {
     expect(await db.as('owner', passages)).toEqual([{ count: 1 }]);
   });
 
+  it('puts back only what was replaced last, also when the fact had left and returned', async () => {
+    const first = await approved();
+    const second = await propose();
+    await approve(review, await seen(second), fields(), [await seen(first)]);
+    const third = await propose();
+    await approve(review, await seen(third), fields(), [await seen(second)]);
+    await restore(review, await seen(second), [await seen(third)]);
+    expect(await undo(review, [await seen(second)])).toEqual({ outcome: 'done', restored: [third] });
+    expect(await statuses(first, second, third)).toEqual(['superseded', 'proposed', 'approved']);
+
+    // Approved again under another name, it replaces nothing, so there is nothing to put back.
+    expect(await approve(review, await seen(second), fields('teste_b'), [])).toBe('done');
+    const { decisions } = await readRecent(review, null);
+    expect(decisions.find(({ id }) => id === second)).toMatchObject({ replaced: 0, can_undo: true });
+    expect(await undo(review, [await seen(second)])).toEqual({ outcome: 'done', restored: [] });
+    expect(await statuses(first, second, third)).toEqual(['superseded', 'proposed', 'approved']);
+  });
+
+  it('puts back all that were replaced together', async () => {
+    const [first, second] = [await approved(), await propose()];
+    await set(first, `valid_to = '2021-01-01'`);
+    await set(second, `status = 'approved', approved_at = now(), valid_from = '2021-01-01'`);
+    const id = await propose();
+    await approve(review, await seen(id), fields(), [await seen(first), await seen(second)]);
+    const { outcome, restored } = await undo(review, [await seen(id)]);
+    expect([outcome, restored.sort()]).toEqual(['done', [first, second].sort()]);
+  });
+
+  it('knows whether all of them wait, and not only one', async () => {
+    const [first, second] = [await propose('teste_a'), await propose('teste_b')];
+    const both = [await seen(first), await seen(second)];
+    expect(await areWaiting(review, both)).toBe(true);
+    await reject(review, [await seen(second)]);
+    expect(await areWaiting(review, both)).toBe(false);
+    await set(first, 'expires_at = now()');
+    expect(await areWaiting(review, both.slice(0, 1))).toBe(false);
+  });
+
   it('does nothing when another fact has the key of the old one by now', async () => {
     const old = await approved();
     const id = await propose();
@@ -446,7 +520,7 @@ it('reads the queue with the oldest first, what is in use about each subject, an
     { id: old, key: 'teste_a', body: 'Um texto revisto.' },
     { id: similar, key: 'teste_a_2', body: null },
   ]);
-  expect(queue).toMatchObject({ sitting: 4, approvals: 2, today: 4 });
+  expect(queue).toMatchObject({ sitting: 4, approvals: 2, recent: 4 });
   expect(queue.done.map(({ id, can_undo }) => [id, can_undo]).sort()).toEqual(
     [second, third].sort().map((id) => [id, true]),
   );

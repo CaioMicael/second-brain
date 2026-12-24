@@ -17,11 +17,15 @@ const IN_USE = `status IN ('approved', 'superseded')`;
 const SAME_WORDS =
   '(fact.key, fact.kind, fact.title, fact.body) IS NOT DISTINCT FROM (decision.key, decision.kind, decision.title, decision.body)';
 
+/** As the last migration that has it left it. */
 const CHECK_CHANGE = readMigrations()
   .map(
-    ({ sql }) => /CREATE FUNCTION brain\.check_change[\s\S]*?LANGUAGE[\s\S]*?\nEND;\n[^\n]*;/.exec(sql)?.[0],
+    ({ sql }) =>
+      /CREATE(?: OR REPLACE)? FUNCTION brain\.check_change[\s\S]*?LANGUAGE[\s\S]*?\nEND;\n[^\n]*;/.exec(
+        sql,
+      )?.[0],
   )
-  .find(Boolean);
+  .findLast(Boolean);
 /** The function that says what may happen to a fact, with a piece of it changed. */
 function inCheckChange(piece: string, other = ''): string {
   if (!CHECK_CHANGE?.includes(piece)) throw new Error(`brain.check_change() does not have: ${piece}`);
@@ -83,8 +87,13 @@ const WRITTEN: [name: string, sql: string][] = [
   ]),
   ...(
     [
-      ['decide, sensitivity', 'review_decide ON brain.fact', `${IN_USE} OR expires_at > now()`],
+      ['decide, sensitivity', 'review_decide ON brain.fact', `${IN_USE} OR expires_at > clock_timestamp()`],
       ['decide, expired', 'review_decide ON brain.fact', `sensitivity <> 'restricted'`],
+      [
+        'decide, expired while a transaction was open',
+        'review_decide ON brain.fact',
+        `sensitivity <> 'restricted' AND (${IN_USE} OR expires_at > now())`,
+      ],
       ['clear, status', 'review_clear ON brain.fact', 'expires_at <= now()'],
       ['clear, not expired', 'review_clear ON brain.fact', `status IN ('proposed', 'rejected')`],
     ] as const
@@ -102,7 +111,19 @@ const WRITTEN: [name: string, sql: string][] = [
     `ALTER POLICY review_decide ON brain.decision
      WITH CHECK (EXISTS (SELECT FROM brain.fact WHERE id = fact_id AND ${rule}))`,
   ]),
-  ['change: undone after a day', inCheckChange(` AND decided_at > now() - interval '1 day'`)],
+  ['change: undone after a day', inCheckChange(` AND decided_at > clock_timestamp() - interval '1 day'`)],
+  [
+    'change: undone after a day, in a transaction that stayed open',
+    inCheckChange('clock_timestamp()', 'now()'),
+  ],
+  [
+    'change: undone after a correction',
+    inCheckChange(
+      `THEN
+      DELETE FROM brain.decision WHERE fact_id = OLD.id;`,
+      'THEN NULL;',
+    ),
+  ],
   ['change: undone without a decision', inCheckChange('IF NOT FOUND THEN', 'IF false THEN')],
   ['change: undone, and still found', inCheckChange('DELETE FROM brain.passage WHERE fact_id = OLD.id;')],
   ['change: undone, and still with a date', inCheckChange('NEW.approved_at := NULL;')],

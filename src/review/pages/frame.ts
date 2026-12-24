@@ -53,6 +53,9 @@ export const seenInput = (name: string, { id, version }: Seen) =>
  */
 export const NO_ENTER = html`<button class="sr-only" name="action" value="stay" tabindex="-1" aria-hidden="true"></button>`;
 
+/** The name of the page with the decisions that can still be undone. They go on for a day, so it is not about today. */
+export const RECENT = 'Decididas há pouco';
+
 interface Frame {
   title: string;
   /** What has just happened. Stays on the screen above the content. */
@@ -86,7 +89,7 @@ ${
 <nav aria-label="Páginas">${link('decide', '/', 'Para decidir', counts?.pending)}${link('memory', '/facts', 'Memória')}</nav>
 <button type="button" class="icon-button" popovertarget="menu" aria-label="Mais opções">${icon('more', 22)}</button>
 <div class="menu" id="menu" popover>
-<a href="/today">${icon('undo')}Decididas hoje ${counts && counts.today > 0 && html`<span>${counts.today}</span>`}</a>
+<a href="/recent">${icon('undo')}${RECENT} ${counts && counts.recent > 0 && html`<span>${counts.recent}</span>`}</a>
 ${counts && counts.pending > 0 && html`<a href="/reject?all=1">${icon('no')}Rejeitar todas</a>`}
 <form method="post" action="/logout">${token(session)}<button>${icon('leave')}Sair</button></form>
 </div>

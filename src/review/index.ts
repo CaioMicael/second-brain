@@ -5,6 +5,7 @@ import { log } from '../log';
 import { isKey } from '../text';
 import {
   approve,
+  areWaiting,
   clearExpired,
   correct,
   type Fact,
@@ -17,7 +18,7 @@ import {
   readCounts,
   readMemory,
   readQueue,
-  readToday,
+  readRecent,
   reject,
   restore,
   retire,
@@ -29,10 +30,10 @@ import {
   type Draft,
   fieldsOf,
   queuePage,
+  recentPage,
   rejectPage,
   type Screen,
   stopPage,
-  todayPage,
 } from './pages/decide';
 import { address, type Problem } from './pages/frame';
 import { type Event, isEvent, type MemoryScreen, memoryPage } from './pages/memory';
@@ -179,8 +180,8 @@ async function show(context: Context): Promise<Response> {
     });
   }
   if (pathname === '/stop') return page(stopPage(session, await readCounts(query)));
-  if (pathname === '/today') {
-    return page(todayPage(session, await readToday(query, readId(searchParams.get('back')))));
+  if (pathname === '/recent') {
+    return page(recentPage(session, await readRecent(query, readId(searchParams.get('back')))));
   }
   if (pathname === '/reject') {
     if (searchParams.get('action') === 'stay') return stay();
@@ -429,16 +430,16 @@ async function undoDecision(context: Context, form: FormData, seen: Seen[]): Pro
   const { outcome, restored } = await undo(query, seen);
   log('review_action', { action: 'undo', result: outcome });
   // The second tap finds what the first one did.
-  const isBack = outcome === 'done' || (await getFact(query, first.id))?.status === 'proposed';
+  const isBack = outcome === 'done' || (outcome === 'changed' && (await areWaiting(query, seen)));
   if (!isBack) {
     const explanation =
       outcome === 'key_taken'
         ? 'Outro fato em uso já trata deste assunto. Tire esse fato de uso, em Memória, e tente de novo.'
-        : 'O fato mudou depois da decisão, ou já passou um dia.';
+        : 'O fato mudou depois da decisão, ou já se passaram 24 horas.';
     return page(messagePage('Não deu para desfazer', `${explanation} Nada mudou agora.`, session), 409);
   }
   if (restored.length > 0) context.later(embedInBackground(context, restored));
-  if (form.get('from') === 'today') return redirect(address('/today', { back: first.id }));
+  if (form.get('from') === 'recent') return redirect(address('/recent', { back: first.id }));
   const later = readLater(form.get('later')).filter((id) => !first.id.startsWith(id));
   return redirect(
     address('/', { p: seen.length === 1 ? first.id : null, back: seen.length, later: later.join() }),

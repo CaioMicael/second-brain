@@ -104,12 +104,13 @@ const WITHOUT_EMBEDDING = `
 /** What the top of every page shows. */
 export interface Counts {
   pending: number;
-  /** Decisions of today. */
-  today: number;
+  /** Decisions of the last 24 hours, for as long as they can be undone. */
+  recent: number;
 }
+const RECENT = `decided_at > now() - interval '1 day'`;
 const COUNTS = `
   (SELECT count(*)::int FROM brain.fact WHERE ${PENDING}) AS pending,
-  (SELECT count(*)::int FROM brain.decision WHERE brain.local_date(decided_at) = brain.local_date()) AS today`;
+  (SELECT count(*)::int FROM brain.decision WHERE ${RECENT}) AS recent`;
 
 export interface Decision extends Seen {
   status: Fact['status'];
@@ -125,8 +126,9 @@ export interface Decision extends Seen {
 const DECISION = `
   SELECT fact.id, fact.xmin::text AS version, status, fact.title, decided_at::text AS moment,
          status IN ('approved', 'rejected') AND expires_at > now()
-           AND decided_at > now() - interval '1 day' AS can_undo,
-         (SELECT count(*)::int FROM brain.fact AS other WHERE other.replaced_by = fact.id) AS replaced,
+           AND ${RECENT} AS can_undo,
+         (SELECT count(*)::int FROM brain.fact AS other
+          WHERE other.replaced_by = fact.id AND other.superseded_at >= decided_at) AS replaced,
          (SELECT count(*)::int FROM brain.fact AS other
           WHERE other.key = decision.key AND other.status = 'approved' AND other.id <> fact.id) AS kept
   FROM brain.decision JOIN brain.fact ON fact.id = fact_id`;
@@ -163,23 +165,23 @@ export async function readQueue(query: Query, since: Date, done: string | null):
   return queue as Queue;
 }
 
-export interface Today extends Counts {
+export interface Recent extends Counts {
   /** The latest first. */
   decisions: Decision[];
   /** The title of the proposal that has just come back. */
   back: string | null;
 }
 
-export async function readToday(query: Query, back: string | null): Promise<Today> {
-  const [today] = await query<Today>(
+export async function readRecent(query: Query, back: string | null): Promise<Recent> {
+  const [recent] = await query<Recent>(
     `SELECT
        (SELECT coalesce(json_agg(made ORDER BY moment DESC, id), '[]')
-        FROM (${DECISION} WHERE brain.local_date(decided_at) = brain.local_date()) AS made) AS decisions,
+        FROM (${DECISION} WHERE ${RECENT}) AS made) AS decisions,
        (SELECT title FROM brain.fact WHERE id = $1 AND ${PENDING}) AS back,
        ${COUNTS}`,
     [back],
   );
-  return today as Today;
+  return recent as Recent;
 }
 
 export async function readCounts(query: Query): Promise<Counts> {
@@ -316,18 +318,21 @@ export const reject = (query: Query, seen: Seen[]) =>
   );
 
 /**
- * Makes them proposals again, as they were, and puts back in use the facts they had replaced. All or nothing. The
+ * Makes them proposals again, as they were, and puts back in use what each one replaced last. All or nothing. The
  * database keeps the words that were proposed and decides until when this works: see brain.check_change().
  */
 export async function undo(query: Query, seen: Seen[]): Promise<{ outcome: Outcome; restored: string[] }> {
   const { outcome, rows } = await change<{ id: string; restored: boolean }>(
     query,
     `WITH decided AS (
-       SELECT id FROM brain.fact
-       WHERE (id, xmin::text) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
-         AND status IN ('approved', 'rejected') AND expires_at > now()
-         AND id IN (SELECT fact_id FROM brain.decision WHERE decided_at > now() - interval '1 day')
-       FOR UPDATE
+       SELECT id, decided_at FROM brain.fact JOIN brain.decision ON fact_id = id
+       WHERE (id, fact.xmin::text) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
+         AND status IN ('approved', 'rejected') AND expires_at > now() AND ${RECENT}
+       FOR UPDATE OF fact
+     ), latest AS (
+       -- A fact that went out of use and came back may have replaced others before, which had the same key.
+       SELECT replaced_by, max(superseded_at) AS superseded_at FROM brain.fact JOIN decided ON replaced_by = decided.id
+       WHERE superseded_at >= decided_at GROUP BY replaced_by
      ), undone AS (
        UPDATE brain.fact SET status = 'proposed'
        WHERE id IN (SELECT id FROM decided) AND (SELECT count(*) FROM decided) = cardinality($1::uuid[])
@@ -335,7 +340,7 @@ export async function undo(query: Query, seen: Seen[]): Promise<{ outcome: Outco
      ), restored AS (
        UPDATE brain.fact SET status = 'approved', superseded_at = NULL, replaced_by = NULL
        -- Counting them makes the undoing happen first, which frees the key.
-       WHERE replaced_by = ANY ($1::uuid[]) AND status = 'superseded'
+       WHERE (replaced_by, superseded_at) IN (SELECT * FROM latest) AND status = 'superseded'
          AND (SELECT count(*) FROM undone) = cardinality($1::uuid[])
        RETURNING id
      )
@@ -345,6 +350,16 @@ export async function undo(query: Query, seen: Seen[]): Promise<{ outcome: Outco
   return { outcome, restored: rows.filter(({ restored }) => restored).map(({ id }) => id) };
 }
 
+/** Whether all of them are proposals that still wait. */
+export async function areWaiting(query: Query, seen: Seen[]): Promise<boolean> {
+  const [row] = await query<{ waiting: boolean }>(
+    `SELECT count(*) = cardinality($1::uuid[]) AS waiting FROM brain.fact WHERE id = ANY ($1::uuid[]) AND ${PENDING}`,
+    [ids(seen)],
+  );
+  return row?.waiting ?? false;
+}
+
+/** From here on, its approval cannot be undone: see brain.check_change(). */
 export async function correct(query: Query, seen: Seen, fields: Fields): Promise<Outcome> {
   const { outcome } = await change(
     query,
