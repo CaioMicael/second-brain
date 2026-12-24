@@ -1,18 +1,6 @@
 import { escapeHtml, HIDDEN_CHARACTERS } from '../html';
+import { tidy, tidyLine } from '../text';
 import { Html, html } from './markup';
-
-// Everything here has to agree about what white space is, or the text on the screen would not be the one that is stored.
-// The "\s" of JavaScript leaves out U+0085, which other programs take for a line break.
-
-/** Evens out white space, so that blank lines cannot push part of a text out of sight. */
-const tidy = (value: string) =>
-  value
-    .replace(/\r\n?|[\v\f\x85\u2028\u2029]/g, '\n')
-    .replace(/[^\S\n]+/g, ' ')
-    .replace(/ ?\n ?/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-const tidyLine = (value: string) => tidy(value.replace(/[\s\x85]+/g, ' '));
 
 /** Nothing in it that could be hidden or belong to another alphabet. Most texts are like this, and it is quick to see. */
 const PLAIN = /^[\s -~\u00A0-\u00AC\u00AE-\u017F\u2010-\u2015\u2018-\u201F\u2022\u2026\u20AC]*$/;

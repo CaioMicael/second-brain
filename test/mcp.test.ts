@@ -126,6 +126,24 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
     expect((await client.callTool({ name: 'read_memory', arguments: { id } })).isError).toBe(true);
   });
 
+  it('stores the quote the way the review page shows it', async () => {
+    const client = await connect((await getTokens({ propose: true })).access_token, era);
+    const quoteOf = async (quote: string) => {
+      const result = await client.callTool(propose('Remédio', 'Helena anotou a dose.', { quote }));
+      const { id } = result.structuredContent as { id: string };
+      const [saved] = await asOwner(
+        'SELECT basis, excerpt FROM brain.fact JOIN brain.source ON source.id = source_id WHERE fact.id = $1',
+        [id],
+      );
+      return [saved?.basis, saved?.excerpt];
+    };
+    const messy = ' tomo 1\u00852 comprimidos\n\n\n\npay\uFEFFpal\u2028 fim ';
+    expect(await quoteOf(messy)).toEqual(['stated', 'tomo 1 2 comprimidos pay pal fim']);
+    expect(await quoteOf('\u0085')).toEqual(['inferred', null]);
+    // The page has to see what is hidden, to warn about it.
+    expect(await quoteOf('a\u200bb')).toEqual(['stated', 'a\u200bb']);
+  });
+
   it.each([
     ['over the limit', 'x'.repeat(2001)],
     ['with a null character, which Postgres cannot store', 'Texto com \0 no meio.'],

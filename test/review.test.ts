@@ -880,7 +880,7 @@ describe('text from outside', () => {
       return pages;
     };
     const expected = await journey(harmless, 'x');
-    const pages = await journey(attack, ATTACK.slice(0, 200));
+    const pages = await journey(attack, cleanLine(ATTACK.slice(0, 200)));
     pages.forEach((page, index) => {
       expect(page.status).toBe(200);
       expect(page.text + page.html).toContain('alert(1)');
@@ -954,6 +954,17 @@ describe('text from outside', () => {
     }
     await owner.press(await owner.see(`/?p=${id}`), 'Rejeitar');
     expect(await stored(id)).toMatchObject({ status: 'rejected' });
+  });
+
+  it('can only be rejected when the quote is not stored the way it shows, however it got there', async () => {
+    const owner = await signedIn();
+    const id = await propose({ key: 'canoagem', quote: 'tomo 1 2 comprimidos' });
+    expect(buttons(await owner.see(`/?p=${id}`))).toEqual(['reject', 'approve']);
+    await asOwner(
+      'UPDATE brain.source SET excerpt = $2 WHERE id = (SELECT source_id FROM brain.fact WHERE id = $1)',
+      [id, 'tomo 1\u00852 comprimidos'],
+    );
+    expect(buttons(await owner.see(`/?p=${id}`))).toEqual(['reject']);
   });
 
   it.each([

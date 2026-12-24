@@ -1,4 +1,5 @@
 import type { Query } from './database';
+import { tidyLine } from './text';
 
 /** How long the owner has to review a proposal. */
 const PROPOSAL_DAYS = 30;
@@ -75,6 +76,9 @@ export async function proposeMemory(
   client: string,
 ): Promise<SavedProposal> {
   const id = crypto.randomUUID();
+  // Nobody can edit the quote, so it is stored the way the review page shows it. What is hidden in it stays, because that
+  // is a reason for the owner to reject the proposal.
+  const quote = tidyLine(proposal.quote ?? '') || null;
   const expires = new Date(Date.now() + PROPOSAL_DAYS * 24 * 60 * 60 * 1000).toISOString();
   const [saved] = await query<{ expires_on: string }>(
     `WITH origin AS (
@@ -90,14 +94,14 @@ export async function proposeMemory(
     [
       crypto.randomUUID(),
       `conversa (${client})`.slice(0, 200),
-      proposal.quote ?? null,
+      quote,
       id,
       proposal.key ?? null,
       proposal.kind ?? null,
       proposal.title,
       proposal.text,
       // Without the person's own words, assume that the model concluded it.
-      proposal.quote ? 'stated' : 'inferred',
+      quote ? 'stated' : 'inferred',
       expires,
     ],
   );
