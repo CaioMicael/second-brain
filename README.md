@@ -53,10 +53,18 @@ npm run build       # bundle without publishing
 ```
 
 None of these needs an account: the database is [PGlite](https://pglite.dev), Postgres compiled to WebAssembly, with the
-same migrations. To use a real one, install the [Neon CLI](https://neon.com/docs/reference/neon-cli), link a project and:
+same migrations. To use a real one, install the [Neon CLI](https://neon.com/docs/reference/neon-cli), link a project and
+create a development branch that shares nothing with production ([why](docs/phase-1.md#development-branches)):
 
 ```sh
-neon checkout dev --create              # a development branch, which deletes itself after 7 days
+neon branches create --name dev --schema-only --no-secrets
+neon roles reset-password neondb_owner --branch dev     # prints the new password: clear the screen afterwards
+neon checkout dev
+```
+
+Then, on that branch:
+
+```sh
 npm run db:migrate
 npm run db:password -- brain_mcp        # lets the role log in; the address goes to a file that git ignores
 npm run db:password -- brain_review
@@ -64,7 +72,10 @@ npm run db:seed && npm run db:embed     # fictional data; needs `npx wrangler lo
 npm run test:neon                       # the permission tests, with real logins
 npm run test:e2e -- --neon              # from the MCP client to Neon and Workers AI
 npm run eval                            # search quality
+npm run test:mutations                  # local: removes each protection of the database and expects a test to fail
 ```
+
+The `db:` scripts say which branch they are on and refuse `production` without `-- --production`.
 
 To run it against the real GitHub, copy `.dev.vars.example` to `.dev.vars`, fill it in and use `npm run dev`.
 To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (in Portuguese).
@@ -84,14 +95,17 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
   5 KB, for 24 hours.
 - **Database.** Two roles besides the owner, which the Worker refuses to use. `brain_mcp` reads only what is approved,
   current and not restricted, and only adds proposals. `brain_review` is for the future review page and starts without
-  a login. Row level security, column privileges and constraints enforce it, and
-  [the tests](test/db/access.test.ts) try to get around each one.
+  a login. Row level security, column privileges and constraints enforce it. [The tests](test/db/access.test.ts) try to
+  get around them, and [another script](test/db/mutations.ts) removes them one by one to see whether a test notices.
 - **Tokens.** Bound to this server's URL. Access lasts one hour; a login ends after 30 days without use.
 - **Logs.** Event, tool, status, timing and client name. Never queries, memory text, tokens or e-mail. Cloudflare's
   own per-request logs are off. The text of each search is kept only in the database, in a table that the MCP role can
   write but not read.
 - **Who sees the text.** Neon stores it, Workers AI receives the questions and the approved texts to turn them into
-  vectors, and Anthropic receives what the tools return. Anything marked as restricted is never sent to the last two.
+  vectors, and Anthropic receives what the tools return. Anything marked as restricted is never sent to the last two,
+  and a source that backs a restricted fact becomes restricted with it.
+- **Prompt injection.** The descriptions of the tools tell Claude that a memory is data and not instructions. That is
+  advice, not a barrier: the barriers are the review before anything becomes a memory, and a role that cannot approve.
 
 ## Known limits
 
@@ -107,6 +121,9 @@ To publish your own copy, follow [docs/deploy.pt-BR.md](docs/deploy.pt-BR.md) (i
 - **Search always returns something.** It gives the closest memories even when none answers the question; Claude is told
   to check.
 - **Pending proposals can only be read with SQL**, and expired ones are not deleted yet.
+- **What Postgres lets any role do.** With SQL of its own, `brain_mcp` could change its own password, lift its time limit
+  and create large objects. No tool runs SQL that it receives, and none of this reveals or changes a memory. Taking
+  it away was tried on Neon and has no effect.
 - The first search after 5 idle minutes takes about a second more, because Neon's free plan suspends the database.
 
 ## License

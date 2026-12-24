@@ -7,7 +7,7 @@ Workers AI. This file is public: numbers and behavior only.
 
 | Table | What it holds |
 |---|---|
-| `source` | Where something came from. No role can change it. |
+| `source` | Where something came from. No role can change it, except how sensitive it is. |
 | `fact` | One piece of information, with its key, status, validity and sensitivity. Every fact has a source. |
 | `evidence` | Other sources that support or contradict a fact. |
 | `document` | Whole texts, such as a style guide. |
@@ -19,6 +19,9 @@ Rules kept by the database itself:
 
 - At most one approved fact per key on any given day (an exclusion constraint over the validity period).
 - An approved fact has a key, a kind, an approval date and a source.
+- A source that backs a restricted fact, as its origin or as evidence, becomes restricted too. Without that, its text
+  would come out through any other fact with the same source. It can only be opened up again after the fact is.
+- "Today" is the day in São Paulo, defined once in `brain.local_date()`.
 - Passages exist only after approval, so a proposal has nothing to be found by. When an approved text changes, its old
   embedding goes away with it.
 
@@ -27,12 +30,29 @@ Rules kept by the database itself:
 | Used by | Migrations and scripts, from the owner's computer | The Worker | Nobody yet: it has no login |
 | Reads | Everything | Approved, current and not restricted | Everything |
 | Adds | Everything | Proposals (always `proposed` and `personal`) and usage records | Facts, sources, evidence, documents, projects |
-| Changes | Everything | Nothing | Facts, documents, projects, and whether a search was useful |
+| Changes | Everything | Nothing | Facts, documents, projects, and how sensitive a source is |
 | Deletes | Everything | Nothing | Only passages, which the trigger rebuilds |
 
 [test/db/access.test.ts](../test/db/access.test.ts) tries to break this with real logins: approving, editing, deleting,
 reading proposals, inserting one that is already approved, switching roles, turning row level security off and more. It
 also grants too much on purpose and checks that row level security still holds.
+
+[test/db/mutations.ts](../test/db/mutations.ts) checks those tests. It removes one protection at a time (a policy, one
+condition of a policy, a privilege, a trigger, a constraint) and expects some test to fail. On 2026-12-24 all 204 were noticed, 94 of
+them by the exact list of privileges alone.
+
+## Development branches
+
+A Neon branch is born with the data **and the passwords** of its parent. A child of `production` would take the real
+memories to a place where tests run, and a leak there would open production.
+
+So `dev` is a separate root, created with `--schema-only`, and holds only fictional data. New branches come from it,
+because `neon.ts` says so, and creating one fails if `dev` does not exist. Even a schema-only branch keeps the owner's
+password (checked on 2026-12-24), so `dev` got its own. The free plan allows three root branches.
+
+The scripts protect the same border: they read the branch and its address from the same file, ask the server whether it
+is that branch, and touch `production` only with `-- --production`. The fictional data does not load into a database
+that has anything else.
 
 ## Search quality
 
@@ -48,7 +68,7 @@ questions.
 | Meaning, 1 query | 32 | 12/12 | 15/18 | 5/8 | 0.81 | 23 | 0.70 |
 | Hybrid, 1 query | 28 | 12/12 | 11/18 | 5/8 | 0.71 | 16 | 0.56 |
 | Words, 4 queries | 25 | 12/12 | 7/18 | 6/8 | 0.62 | 18 | 0.54 |
-| Meaning, 4 queries | 35 | 12/12 | 17/18 | 6/8 | 0.88 | 24 | 0.75 |
+| Meaning, 4 queries | 35 | 12/12 | 17/18 | 6/8 | 0.88 | 25 | 0.76 |
 | **Hybrid, 4 queries** | **33** | 12/12 | 15/18 | 6/8 | 0.82 | 25 | 0.75 |
 
 **26 questions kept apart** and used only after the search was final:
@@ -66,13 +86,15 @@ What changed because of the first set: a match by words now weighs as much as th
 Before that, the hybrid search found 28 of 38, because words that are everywhere, like the person's name, gave full
 votes to unrelated notes.
 
-**What this shows:** words alone are not enough, meaning makes the biggest difference, and with a single query the
-hybrid is worse than meaning alone. That is why the tool asks for 3 or 4 versions of the question.
+**What this shows:** words alone are not enough, and meaning makes the biggest difference. **The hybrid did not beat
+meaning alone:** with four queries it lost by two in the first set and tied in the second, and with a single one it was
+worse in both. That is why the tool asks for 3 or 4 versions of the question.
+
+**Why keep the hybrid:** it goes on working, by words, when Workers AI is down or its daily quota is gone. It may also
+help with names and codes, but nothing here proves that.
 
 **What it does not show:**
 
-- **That the hybrid beats meaning alone.** Here they tie. It stays because of an earlier test with other texts, where it
-  won, because it still works when Workers AI is down, and because names and codes are where embeddings are weakest.
 - **How it does with real data.** The same author wrote the memories, the questions and the answers, the texts are short
   and clean, and there are few of them. Expect worse.
 - **Small differences.** One or two questions more or less mean nothing with sets of this size.
@@ -81,7 +103,8 @@ hybrid is worse than meaning alone. That is why the tool asks for 3 or 4 version
   none. Claude has to notice.
 
 Repeat with `npm run eval` and `npm run eval -- --holdout`. The second set stops being a fair test once someone changes
-the search because of it.
+the search because of it. The weight of the words was chosen with the first set, so do not tune it further there:
+that needs new questions, about real data.
 
 ## Speed
 

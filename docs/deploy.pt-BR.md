@@ -26,22 +26,26 @@ neon checkout production
 neon status
 ```
 
-**Confira se aparece `Branch  production`.** Os próximos comandos agem no branch que estiver selecionado.
+**Confira se aparece `Branch  production`.** Os próximos comandos agem no branch que estiver selecionado e só aceitam a
+produção com `--production` no fim.
 
 ```sh
-npm run db:migrate
-npm run db:password -- brain_mcp
-npm run db:seed
-npm run db:embed
+npm run db:migrate -- --production
+npm run db:password -- brain_mcp --production
+npm run db:seed -- --production
+npm run db:embed -- --production
 ```
+
+Cada um começa mostrando `Neon branch: production`.
 
 O que cada um faz:
 
 1. `db:migrate` cria as tabelas, as regras e os papéis. Rodar de novo não estraga nada.
 2. `db:password` cria a senha do papel que o servidor usa. Ela não aparece na tela: fica no arquivo
    `.env.brain_mcp.production`, que o git ignora.
-3. `db:seed` carrega os dados fictícios da Helena, para você testar.
-4. `db:embed` transforma os textos em vetores na Workers AI. Deve terminar com `production: 86 passages embedded`.
+3. `db:seed` carrega os dados fictícios da Helena, para você testar. Ele se recusa a rodar se o banco já tiver outros
+   dados.
+4. `db:embed` transforma os textos em vetores na Workers AI. Deve terminar com `86 passages embedded`.
 
 ### 3. Gravar o segredo
 
@@ -70,12 +74,12 @@ O segundo comando descarta o ID do KV que o Wrangler possa ter escrito no arquiv
 ### 5. Voltar para o desenvolvimento
 
 ```sh
-neon checkout phase-1
+neon checkout dev
 ```
 
-Faça isso logo, para que nenhum teste aja na produção por engano. Os branches de desenvolvimento se apagam sozinhos
-depois de 7 dias. Se o `phase-1` não existir mais, crie outro com `neon checkout dev --create` e repita nele os quatro
-comandos `db:` do passo 2.
+Faça isso logo. O `dev` é um banco separado, só com dados fictícios e com senhas próprias. **Nunca crie um branch a partir
+do `production`:** ele nasceria com as suas memórias e com as mesmas senhas. Para uma experiência descartável, use
+`neon checkout NOME --create`, que copia o `dev` e se apaga sozinho depois de 7 dias.
 
 ### 6. Conferir
 
@@ -107,8 +111,16 @@ está, porque a versão antiga não o usa. ⚠️ Não testado neste projeto.
 
 ### Antes de colocar dado real
 
-Ainda não coloque: faltam a página de aprovação e o backup. Quando chegar a hora, tire os dados fictícios com
-`neon checkout production` e `npm run db:seed -- --remove`.
+Ainda não coloque: faltam a página de aprovação e o backup. Quando chegar a hora, tire os dados fictícios:
+
+```sh
+neon checkout production
+npm run db:seed -- --remove --production
+neon checkout dev
+```
+
+Ele apaga só o que o `db:seed` criou e mostra quantas linhas de outra origem ficaram. As propostas que você fez pelo
+celular durante o teste ficam: rejeite-as na página de aprovação.
 
 O servidor é publicado **antes** de ter os segredos. Isso é seguro: sem eles, ninguém consegue entrar.
 
@@ -183,7 +195,14 @@ O servidor usa o número, e não o login, porque um login pode ser trocado e reg
 ## 5. Preparar o banco e gravar os segredos
 
 Crie a conta em <https://neon.com> e um projeto com Postgres 18. Instale o CLI com `npm install -g neon` e ligue a pasta
-ao projeto com `neon link`. Depois faça os passos 2, 3 e 5 de
+ao projeto com `neon link`. Crie o banco de desenvolvimento **antes** de preparar a produção:
+
+```sh
+neon branches create --name dev --schema-only --no-secrets
+neon roles reset-password neondb_owner --branch dev
+```
+
+O segundo comando mostra a senha nova. Não precisa anotar; limpe a tela. Depois faça os passos 2, 3 e 5 de
 [Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
 
 Rode um por vez e cole o valor quando o comando pedir:
@@ -256,9 +275,13 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
    - `28P01`: a senha mudou. Refaça os passos 2 (só o `db:password`) e 3 da atualização.
    - `http_402`: a cota mensal do Neon acabou.
    - `unreachable` ou `http_5xx` só com `attempt: 1`: o banco estava acordando, e a segunda tentativa funcionou.
-6. **Aparece `embedding_failed`:** a busca continua, mas só por palavras. `3036` significa que a cota diária da Workers
+   - `53100`: ⚠️ é o código do Postgres para disco cheio, então o espaço do Neon deve ter acabado. A busca ainda
+     responde, mas propostas não são gravadas.
+6. **Aparece `usage_not_recorded`:** a busca respondeu, mas não ficou no registro de uso. O `database_error` logo antes
+   diz o motivo.
+7. **Aparece `embedding_failed`:** a busca continua, mas só por palavras. `3036` significa que a cota diária da Workers
    AI acabou; ela volta às 21h de Brasília.
-7. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
+8. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
    está no log, e a lista fica em `src/mcp.ts`.
 
 ## Cortar o acesso ou apagar tudo
@@ -273,8 +296,8 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
     npx wrangler kv key list --binding OAUTH_KV --remote
     npx wrangler kv key delete "NOME-DA-CHAVE" --binding OAUTH_KV --remote
     ```
-- **Cortar só o acesso ao banco:** rode `npm run db:password -- brain_mcp` com o branch `production` selecionado e não
-  grave a senha nova no servidor. A antiga para de valer.
+- **Cortar só o acesso ao banco:** com o branch `production` selecionado, rode
+  `npm run db:password -- brain_mcp --production` e não grave a senha nova no servidor. A antiga para de valer.
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
   2. Rode `npx wrangler delete`.
