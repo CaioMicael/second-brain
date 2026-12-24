@@ -50,7 +50,8 @@ describe('one approved and current fact per key', () => {
 
   it('accepts any number of proposals for the same key, and a new value once the old one is superseded', async () => {
     await run(fact(1), fact(2, { status: 'proposed' }), fact(3, { status: 'proposed' }));
-    await run(fact(1), `UPDATE brain.fact SET status = 'superseded' WHERE id = '${FACT}1'`, fact(2));
+    const retire = `UPDATE brain.fact SET status = 'superseded', superseded_at = now() WHERE id = '${FACT}1'`;
+    await run(fact(1), retire, fact(2));
   });
 
   it('refuses to approve a fact without a key, and a period that ends before it starts', async () => {

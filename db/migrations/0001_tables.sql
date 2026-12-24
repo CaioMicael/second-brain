@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
 CREATE FUNCTION brain.local_date(moment timestamptz DEFAULT now()) RETURNS date LANGUAGE sql STABLE
   RETURN (moment AT TIME ZONE 'America/Sao_Paulo')::date;
 
--- Where a piece of information came from. No role is allowed to change it, except how sensitive it is.
+-- Where a piece of information came from. No role is allowed to change it.
 CREATE TABLE brain.source (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   kind text NOT NULL CHECK (kind IN ('conversation', 'note', 'document', 'message', 'web')),
@@ -33,10 +33,13 @@ CREATE TABLE brain.fact (
   valid_to date,
   source_id uuid NOT NULL REFERENCES brain.source,
   created_at timestamptz NOT NULL DEFAULT now(),
-  -- A proposal that nobody reviewed by then should be ignored and deleted.
+  -- After this, a proposal can no longer be approved. It is deleted, and so is one that was rejected.
   expires_at timestamptz,
   approved_at timestamptz,
+  -- When it stopped being used, whether or not another fact took its place.
+  superseded_at timestamptz,
   CHECK (valid_from < valid_to),
+  CHECK ((status = 'superseded') = (superseded_at IS NOT NULL)),
   CHECK (status <> 'proposed' OR expires_at IS NOT NULL),
   CONSTRAINT approved_fact_is_complete
     CHECK (status <> 'approved' OR (key IS NOT NULL AND kind IS NOT NULL AND approved_at IS NOT NULL)),

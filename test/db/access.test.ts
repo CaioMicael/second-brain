@@ -256,15 +256,44 @@ describe('if a migration granted too much by mistake', () => {
   });
 });
 
-describe('the review role', () => {
-  it('sees every row of every table', async () => {
-    const tables = ['fact', 'source', 'evidence', 'document', 'project', 'passage', 'usage', 'memory'];
-    const counts = `SELECT ${tables.map((table) => `(SELECT count(*)::int FROM brain.${table}) AS ${table}`).join(', ')}`;
-    const [all] = await db.as('owner', counts);
-    expect(Object.values(all ?? {}).every((count) => Number(count) > 0)).toBe(true);
-    expect(await db.as('brain_review', counts)).toEqual([all]);
+describe('what the review role can read', () => {
+  const RESTRICTED = HIDDEN.filter(
+    (hidden) => 'sensitivity' in hidden && hidden.sensitivity === 'restricted',
+  );
+  const facts = [...VISIBLE_FACTS, ...HIDDEN_FACTS].filter(({ sensitivity }) => sensitivity !== 'restricted');
+
+  it('sees the facts in any status, with their sources, except the restricted ones', async () => {
+    const names = (list: { title?: unknown; source?: unknown }[]) =>
+      list.map(({ title, source }) => `${title}: ${source}`).sort();
+    const rows = await db.as(
+      'brain_review',
+      `SELECT fact.title, source.title AS source FROM brain.fact JOIN brain.source ON source.id = source_id
+       WHERE source.kind = 'note'`,
+    );
+    expect(names(rows)).toEqual(names(facts));
   });
 
+  it.each(['fact', 'source', 'evidence', 'passage', 'memory'])(
+    'finds no trace of anything restricted in brain.%s',
+    async (table) => {
+      const text = JSON.stringify(await db.as('brain_review', `SELECT * FROM brain.${table}`));
+      expect(text).toMatch(/^\[\{/);
+      expect(RESTRICTED.length).toBeGreaterThan(3);
+      for (const { marker } of [...RESTRICTED, { marker: 'escaninho' }]) expect(text).not.toContain(marker);
+      expect(text).not.toContain(seedId('fact faturamento/Faturamento do ateliê'));
+    },
+  );
+
+  it.each(['document', 'project'])('finds brain.%s empty', async (table) => {
+    expect(await db.as('brain_review', `SELECT * FROM brain.${table}`)).toEqual([]);
+  });
+
+  it.each(['usage', 'migration'])('cannot read brain.%s', async (table) => {
+    expect(await codeOf(db.as('brain_review', `SELECT * FROM brain.${table}`))).toBe(PERMISSION_DENIED);
+  });
+});
+
+describe('what the review role can write', () => {
   it('approves a proposal, which then becomes searchable by its words', async () => {
     const { id } = await propose('teste_de_permissao');
     const rows = await db.as(
@@ -277,10 +306,36 @@ describe('the review role', () => {
   });
 
   it.each([
+    [
+      'create a fact',
+      `INSERT INTO brain.fact (title, body, basis, source_id) VALUES ('x', 'x', 'stated', '${sourceId}')`,
+    ],
+    ['create a source', `INSERT INTO brain.source (kind, title, dated) VALUES ('note', 'x', now())`],
+    ['link evidence', `INSERT INTO brain.evidence VALUES ('${approvedId}', '${sourceId}', 'supports')`],
+    ['remove evidence', 'DELETE FROM brain.evidence'],
     ['change the text of a source', `UPDATE brain.source SET title = 'x'`],
-    ['delete a source', 'DELETE FROM brain.source'],
-    ['delete a fact', 'DELETE FROM brain.fact'],
-    ['rewrite the usage record', `UPDATE brain.usage SET queries = '{}'`],
+    ['change how sensitive a source is', `UPDATE brain.source SET sensitivity = 'public'`],
+    ['change how sensitive a fact is', `UPDATE brain.fact SET sensitivity = 'public'`],
+    ['change what a fact rests on', `UPDATE brain.fact SET basis = 'documented'`],
+    ['give a fact another source', `UPDATE brain.fact SET source_id = '${sourceId}'`],
+    ['choose when a fact holds', 'UPDATE brain.fact SET valid_from = NULL'],
+    ['give a proposal more time', `UPDATE brain.fact SET expires_at = now() + interval '1 year'`],
+    ['write what is searched', `UPDATE brain.passage SET body = 'x'`],
+    [
+      'write a document',
+      `INSERT INTO brain.document (key, kind, title, body) VALUES ('x', 'other', 'x', 'x')`,
+    ],
+    ['edit a document', `UPDATE brain.document SET body = 'x'`],
+    ['edit a project', `UPDATE brain.project SET next_step = 'x'`],
+    ['record a search', `INSERT INTO brain.usage (queries, returned) VALUES ('{}', '{}')`],
+    ['empty the table', 'TRUNCATE brain.fact CASCADE'],
+    ['become the MCP role', 'SET ROLE brain_mcp'],
+    ['skip row level security', 'ALTER ROLE brain_review BYPASSRLS'],
+    ['turn row level security off', 'ALTER TABLE brain.fact DISABLE ROW LEVEL SECURITY'],
+    ['add a policy', 'CREATE POLICY x ON brain.fact TO brain_review USING (true)'],
+    ['disable a trigger', 'ALTER TABLE brain.fact DISABLE TRIGGER ALL'],
+    ['create a table in the schema', 'CREATE TABLE brain.x (id int)'],
+    ['create a temporary table', 'CREATE TEMP TABLE x (id int)'],
   ])('cannot %s', async (_, sql) => {
     expect(await codeOf(db.dryRun('brain_review', sql))).toBe(PERMISSION_DENIED);
   });
@@ -338,23 +393,31 @@ describe('the catalog', () => {
     expect(await privileges('brain_review')).toEqual({
       'schema brain': 'USAGE',
       'local_date()': 'EXECUTE',
-      document: 'INSERT,SELECT,UPDATE',
-      evidence: 'INSERT,SELECT',
-      fact: 'INSERT,SELECT,UPDATE',
+      document: 'SELECT',
+      evidence: 'SELECT',
+      fact: 'DELETE,SELECT',
       memory: 'SELECT',
-      passage: 'DELETE,INSERT,SELECT,UPDATE',
-      project: 'INSERT,SELECT,UPDATE',
-      source: 'INSERT,SELECT',
-      'source.sensitivity': 'UPDATE',
-      usage: 'SELECT',
+      passage: 'DELETE,SELECT',
+      project: 'SELECT',
+      source: 'DELETE,SELECT',
+      ...columns('fact', 'UPDATE', [
+        'key',
+        'kind',
+        'title',
+        'body',
+        'status',
+        'approved_at',
+        'superseded_at',
+      ]),
+      ...columns('passage', 'INSERT', ['fact_id', 'document_id', 'project_id', 'position', 'title', 'body']),
+      ...columns('passage', 'UPDATE', ['embedding', 'embedding_model']),
     });
   });
 
-  it('limits how long a query of the MCP role can run', async () => {
-    const rows = await db.as('owner', `SELECT rolconfig FROM pg_roles WHERE rolname = 'brain_mcp'`);
+  it.each(['brain_mcp', 'brain_review'] as const)('limits how long a query of %s can run', async (role) => {
+    const rows = await db.as('owner', `SELECT rolconfig FROM pg_roles WHERE rolname = '${role}'`);
     expect(rows).toEqual([{ rolconfig: ['statement_timeout=10s'] }]);
-    if (ON_NEON)
-      expect(await db.as('brain_mcp', 'SHOW statement_timeout')).toEqual([{ statement_timeout: '10s' }]);
+    if (ON_NEON) expect(await db.as(role, 'SHOW statement_timeout')).toEqual([{ statement_timeout: '10s' }]);
   });
 
   it('gives nothing to everyone', async () => {

@@ -73,14 +73,16 @@ export async function seed(database: Database): Promise<void> {
     );
     await insert(
       `INSERT INTO brain.fact (id, key, kind, title, body, basis, sensitivity, status, valid_from, valid_to,
-                               source_id, expires_at, approved_at)
+                               source_id, expires_at, approved_at, superseded_at)
        SELECT id, key, kind, title, body, coalesce(basis, 'stated'), coalesce(sensitivity, 'personal'),
               coalesce(status, 'approved'), valid_from, valid_to, source_id,
               CASE status WHEN 'proposed' THEN now() + interval '30 days' END,
-              CASE WHEN coalesce(status, 'approved') IN ('approved', 'superseded') THEN now() END
+              CASE WHEN coalesce(status, 'approved') IN ('approved', 'superseded') THEN now() END,
+              CASE status WHEN 'superseded' THEN now() END
        FROM jsonb_to_recordset($1::jsonb) AS x (id uuid, key text, kind text, title text, body text, basis text,
          sensitivity text, status text, valid_from date, valid_to date, source_id uuid)
-       ON CONFLICT (id) DO NOTHING`,
+       -- Otherwise the proposal among them would expire in a database that is a month old.
+       ON CONFLICT (id) DO UPDATE SET expires_at = excluded.expires_at`,
       facts,
     );
     await insert(
