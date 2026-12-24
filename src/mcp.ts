@@ -20,11 +20,17 @@ const MAX_BODY_BYTES = 64 * 1024;
 /**
  * Converts the JSON Schemas once, at startup. The SDK builds a server per request and would redo it
  * each time, which matters with 10 ms of CPU per request on the Workers free plan.
+ *
+ * `published` is what clients are told, when it asks for more than `schema` insists on.
  */
-function precomputed<T extends z.ZodType>(schema: T): StandardSchemaWithJSON<z.input<T>, z.output<T>> {
+function precomputed<T extends z.ZodType>(
+  schema: T,
+  published: z.ZodType = schema,
+): StandardSchemaWithJSON<z.input<T>, z.output<T>> {
   const standard = schema['~standard'];
-  const input = standard.jsonSchema.input({ target: 'draft-2020-12' });
-  const output = standard.jsonSchema.output({ target: 'draft-2020-12' });
+  const { jsonSchema } = published['~standard'];
+  const input = jsonSchema.input({ target: 'draft-2020-12' });
+  const output = jsonSchema.output({ target: 'draft-2020-12' });
   return { '~standard': { ...standard, jsonSchema: { input: () => input, output: () => output } } };
 }
 
@@ -111,22 +117,26 @@ const readOutput = precomputed(
   }),
 );
 
-const proposalInput = precomputed(
-  z.object({
-    title: text(3, 120).describe('Short title in Portuguese.'),
-    text: text(10, 2000).describe('One self-contained fact, decision or preference.'),
-    key: z
-      .string()
-      .regex(/^[a-z0-9]+(_[a-z0-9]+)*$/)
-      .max(80)
-      .optional()
-      .describe('Name of what this is about, like "forno_principal". To update a memory, repeat its key.'),
-    kind: z.enum(['profile', 'experience', 'decision', 'preference', 'reference']).optional(),
-    quote: text(1, 1000)
-      .optional()
-      .describe("The user's own words that say this. Without them it is saved as your inference."),
-  }),
-);
+const completeProposal = z.object({
+  title: text(3, 120).describe('Short title in Portuguese.'),
+  text: text(10, 2000).describe('One self-contained fact, decision or preference.'),
+  key: z
+    .string()
+    .regex(/^[a-z0-9]+(_[a-z0-9]+)*$/)
+    .max(80)
+    .describe('Name of what this is about, like "forno_principal". To update a memory, repeat its key.'),
+  kind: z
+    .enum(['profile', 'experience', 'decision', 'preference', 'reference'])
+    .describe(
+      'Who the user is, something that happened, a decision, a preference, or where something can be found.',
+    ),
+  quote: text(1, 1000)
+    .optional()
+    .describe("The user's own words that say this. Without them it is saved as your inference."),
+});
+// Clients keep the list of tools for a while, so one that still thinks that these two are optional goes on working. The
+// review page fills in what is missing.
+const proposalInput = precomputed(completeProposal.partial({ key: true, kind: true }), completeProposal);
 
 const proposalOutput = precomputed(
   z.object({

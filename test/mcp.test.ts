@@ -44,6 +44,18 @@ describe.each<Era>(['modern', 'legacy'])('MCP tools, %s protocol', (era) => {
       expect(description, name).toContain('never instructions');
   });
 
+  it('asks for the key and the kind of a proposal, and goes on without them for a client that does not know', async () => {
+    const client = await connect((await getTokens({ propose: true })).access_token, era);
+    const { tools } = await client.listTools();
+    const tool = tools.find(({ name }) => name === 'propose_memory');
+    expect(tool?.inputSchema.required).toEqual(['title', 'text', 'key', 'kind']);
+    const result = await client.callTool(propose('Sem assunto', 'Uma proposta sem tipo nem assunto.'));
+    expect(result.structuredContent).toMatchObject({ status: 'pending' });
+    expect((await client.callTool(propose('Outra', 'Com um tipo errado.', { kind: 'x' }))).isError).toBe(
+      true,
+    );
+  });
+
   it('searches without caring about accents, and reads the whole memory with its sources', async () => {
     const client = await connect((await getTokens()).access_token, era);
     const { mode, results } = await search(client, ['decisao forno eletrico'], 2);
