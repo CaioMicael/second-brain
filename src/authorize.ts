@@ -5,7 +5,7 @@ import {
   type OAuthHelpers,
 } from '@cloudflare/workers-oauth-provider';
 import { type Config, type Env, loadConfig, SCOPES } from './config';
-import { fetchGitHubUserId, githubAuthorizeUrl } from './github';
+import { createPkce, fetchGitHubUserId, githubAuthorizeUrl } from './github';
 import { log } from './log';
 import { consentPage, errorPage, PAGE_CSP } from './pages';
 import { logStorageError, StorageError } from './storage';
@@ -75,8 +75,7 @@ async function decide(request: Request, oauth: OAuthHelpers, config: Config): Pr
   if (form.has('propose')) scope.push(SCOPES.propose);
   const approved = await oauth.approveConsent(request, handle, { scope });
 
-  const codeVerifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  const { codeVerifier, codeChallenge } = await createPkce();
   const { state, headers } = await oauth.beginUpstream(approved.request, {
     data: { codeVerifier },
     headers: approved.headers,
@@ -84,7 +83,7 @@ async function decide(request: Request, oauth: OAuthHelpers, config: Config): Pr
   const location = githubAuthorizeUrl(config, {
     redirectUri: callbackUrl(request),
     state,
-    codeChallenge: base64Url(new Uint8Array(digest)),
+    codeChallenge,
   });
   return redirect(location, headers);
 }
@@ -123,12 +122,6 @@ async function finish(request: Request, oauth: OAuthHelpers, config: Config): Pr
 }
 
 const callbackUrl = (request: Request) => new URL('/callback', request.url).toString();
-
-const base64Url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replaceAll('=', '');
 
 function redirect(location: string, headers = new Headers()): Response {
   headers.set('Location', location);

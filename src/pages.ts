@@ -1,8 +1,6 @@
 import type { ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { SCOPES } from './config';
-
-/** Everything a client sends (name, domain, redirect host) goes through here before reaching HTML. */
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+import { escapeHtml, HIDDEN_CHARACTERS } from './html';
 
 const MAX_NAME_LENGTH = 60;
 
@@ -11,11 +9,7 @@ const MAX_NAME_LENGTH = 60;
  * control, invisible and text-direction characters, collapses spaces and cuts long names.
  */
 function displayName(name: string): string {
-  const visible = name
-    .replace(/\s/g, ' ')
-    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
-    .replace(/ +/g, ' ')
-    .trim();
+  const visible = name.replace(/\s/g, ' ').replace(HIDDEN_CHARACTERS, '').replace(/ +/g, ' ').trim();
   const characters = [...visible];
   if (characters.length <= MAX_NAME_LENGTH) return visible;
   return `${characters.slice(0, MAX_NAME_LENGTH).join('')}…`;

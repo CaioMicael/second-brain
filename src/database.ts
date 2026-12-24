@@ -4,13 +4,14 @@ import { log } from './log';
 /** Runs one statement and returns its rows. */
 export type Query = <Row>(sql: string, params: unknown[]) => Promise<Row[]>;
 
-/** The only role this Worker may use. It can read approved facts and add proposals, nothing else. */
-const ROLE = 'brain_mcp';
+/** What each Worker may log in as: the MCP server or the review page. Never the owner of the database. */
+export type Role = 'brain_mcp' | 'brain_review';
 const TIMEOUT_MS = 10_000;
 
 /** What the MCP client is told. The original error can quote stored text, so it stays out of here. */
 export class DatabaseError extends Error {
   constructor(
+    readonly code: string,
     /** The database answered, and said no. */
     readonly refused: boolean,
     /** An answer was lost on the way, so a write may have worked. */
@@ -25,12 +26,12 @@ export class DatabaseError extends Error {
 }
 
 /**
- * Returns null unless the secret holds a connection string for the limited role. The owner's string would
- * work too, and would silently switch off every permission in the database, so it is refused.
+ * Returns null unless the secret holds a connection string for that role. The owner's string would work too, and
+ * would silently switch off every permission in the database, so it is refused. So is the other Worker's.
  */
-export function checkDatabaseUrl(secret: string | undefined): string | null {
+export function checkDatabaseUrl(secret: string | undefined, role: Role): string | null {
   const url = URL.parse(secret ?? '');
-  if (!url || !/^postgres(ql)?:$/.test(url.protocol) || url.username !== ROLE) return null;
+  if (!url || !/^postgres(ql)?:$/.test(url.protocol) || url.username !== role) return null;
   return url.href;
 }
 
@@ -46,10 +47,10 @@ export function openDatabase(url: string): Query {
       } catch (error) {
         const code = errorCode(error);
         log('database_error', { code, attempt });
-        if (!isConnectionProblem(code)) throw new DatabaseError(true, lost);
+        if (!isConnectionProblem(code)) throw new DatabaseError(code, true, lost);
         // The free plan suspends an idle database. Waking it takes a moment and can fail the first time.
         lost = true;
-        if (attempt === 2) throw new DatabaseError(false, true);
+        if (attempt === 2) throw new DatabaseError(code, false, true);
       }
     }
   };
@@ -57,7 +58,7 @@ export function openDatabase(url: string): Query {
 
 /** Compiles the driver while the Worker starts, like warmUpMcp(). Already aborted, so nothing is sent. */
 export function warmUpDatabase(): Promise<unknown> {
-  const sql = neon(`postgresql://${ROLE}:none@startup.invalid/none`);
+  const sql = neon('postgresql://none:none@startup.invalid/none');
   return sql.query('SELECT 1', [['']], { fetchOptions: { signal: AbortSignal.abort() } });
 }
 

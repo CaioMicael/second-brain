@@ -2,6 +2,19 @@ import type { Config } from './config';
 
 const TIMEOUT_MS = 8_000;
 
+/** A secret for one sign-in, and the hash of it that goes to GitHub first (PKCE). */
+export async function createPkce(): Promise<{ codeVerifier: string; codeChallenge: string }> {
+  const codeVerifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+  return { codeVerifier, codeChallenge: base64Url(new Uint8Array(digest)) };
+}
+
+const base64Url = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replaceAll('=', '');
+
 /** Where to send the browser to sign in. No `scope`: the public profile is enough to read the account ID. */
 export function githubAuthorizeUrl(
   config: Config,
@@ -48,7 +61,7 @@ export async function fetchGitHubUserId(
     headers: {
       Accept: 'application/vnd.github+json',
       Authorization: `Bearer ${token}`,
-      'User-Agent': 'second-brain-mcp',
+      'User-Agent': 'second-brain',
     },
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });

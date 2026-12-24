@@ -6,7 +6,7 @@ import {
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
 import { type AuthorizeEnv, handleAuthorization } from './authorize';
-import { type AuthProps, type Env, loadConfig, SCOPES } from './config';
+import { type AuthProps, type Env, isPrivateConnection, loadConfig, SCOPES } from './config';
 import { warmUpDatabase } from './database';
 import { log } from './log';
 import { handleMcp, warmUpMcp } from './mcp';
@@ -98,9 +98,7 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === '/health') return Response.json({ status: 'ok' });
-    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
-      return new Response('HTTPS required', { status: 400 });
-    }
+    if (!isPrivateConnection(url)) return new Response('HTTPS required', { status: 400 });
 
     // RFC 9728 puts this document under /mcp, where the library serves it. One user reported that
     // claude.ai only accepted a similar server after it was also served at the root. The cause was not

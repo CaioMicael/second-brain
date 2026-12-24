@@ -11,7 +11,12 @@ type Event =
   | 'storage_error'
   | 'database_error'
   | 'usage_not_recorded'
-  | 'embedding_failed';
+  | 'embedding_failed'
+  // The review page.
+  | 'review_signed_in'
+  | 'review_denied'
+  | 'review_action'
+  | 'review_cleared';
 
 type Fields = Record<string, unknown>;
 
