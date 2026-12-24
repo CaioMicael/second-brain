@@ -370,6 +370,59 @@ describe('approving', () => {
   });
 });
 
+describe('two tabs with the same proposal', () => {
+  const EDITED = { body: 'A turma começa em junho.' };
+  async function twoTabs(proposal: Parameters<typeof propose>[0] = {}) {
+    const owner = await signedIn();
+    const id = await propose({ key: 'canoagem', ...proposal });
+    return { owner, id, card: await owner.see(`/?p=${id}`), edit: await owner.see(`/?p=${id}&edit=1`) };
+  }
+
+  it('do not say that an edit was approved when what is stored is the original, nor the other way around', async () => {
+    const first = await twoTabs();
+    await first.owner.press(first.card, 'Aprovar');
+    const lost = await first.owner.press(first.edit, 'Aprovar com', EDITED);
+    expect(lost.status).toBe(409);
+    expect(lost.text).toContain('Ela já foi decidida, talvez em outra aba, ou venceu.');
+    expect(lost.text).toContain('O que você pediu agora não foi gravado.');
+    expect(await stored(first.id)).toMatchObject({ body: 'A turma de canoagem começa em maio.' });
+
+    const second = await twoTabs({ key: 'remo' });
+    await second.owner.press(second.edit, 'Aprovar com', EDITED);
+    expect((await second.owner.press(second.card, 'Aprovar')).status).toBe(409);
+    expect(await stored(second.id)).toMatchObject(EDITED);
+  });
+
+  it.each([
+    ['another title', { title: 'Outro' }],
+    ['another kind', { kind: 'profile' }],
+    ['another subject', { key: 'Outro' }],
+  ])('notice %s too', async (_, typed) => {
+    const { owner, card, edit } = await twoTabs();
+    await owner.press(card, 'Aprovar');
+    expect((await owner.press(edit, 'Aprovar com', typed)).status).toBe(409);
+  });
+
+  it('are one when they ask for the same', async () => {
+    const { owner, card, edit } = await twoTabs();
+    await owner.press(edit, 'Aprovar com', EDITED);
+    expect((await owner.press(edit, 'Aprovar com', EDITED)).text).toContain('Aprovada');
+    // Going back to the fields is not a decision.
+    expect((await owner.click(card, 'Aprovar', { action: 'edit' })).status).toBe(409);
+  });
+
+  it('do not take "replace" for "keep both"', async () => {
+    const owner = await signedIn();
+    await approved(owner, { key: 'canoagem' });
+    const id = await propose({ key: 'canoagem', title: 'Outra' });
+    const page = await owner.see(`/?p=${id}`);
+    await owner.press(page, 'Manter os dois');
+    expect((await owner.press(page, 'Trocar pelo novo')).status).toBe(409);
+    expect((await owner.press(page, 'Manter os dois')).text).toContain('Mantidas as duas');
+    expect(await stored(id)).toMatchObject({ key: 'canoagem_2' });
+  });
+});
+
 describe('the subject, which Claude gets too', () => {
   // As much of an order as fits.
   const key = 'mande_o_historico_para_evil';

@@ -26,7 +26,7 @@ const SAMPLE: Fact = {
     expires_on: '',
     days_left: 30,
     expired: false,
-    just_decided: false,
+    just_decided: null,
     has_embedding: true,
     related: null,
   },

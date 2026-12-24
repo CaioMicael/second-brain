@@ -400,13 +400,25 @@ async function decide(context: Context, form: FormData, seen: Seen): Promise<Res
   });
 }
 
-/** The proposal is not as the owner saw it. A second tap on the same button is not a problem: it was done. */
+/** What this form asks for is already done, so it is a second tap on its button. An approval with other words is not. */
+function isDone(form: FormData, now: Fact): boolean {
+  if (!now.just_decided) return false;
+  const action = String(form.get('action'));
+  if (action === 'reject') return now.status === 'rejected';
+  if (now.status !== 'approved' || !['approve', 'save', 'replace', 'keep'].includes(action)) return false;
+  const { fields, key } = readAnswer(form, { ...now, ...now.just_decided });
+  return (
+    now.key === key && now.kind === fields.kind && now.title === fields.title && now.body === fields.body
+  );
+}
+
+/** The proposal is not as the owner saw it. */
 async function tooLate(context: Context, form: FormData, id: string, fact?: Fact | null): Promise<Response> {
   const now = fact === undefined ? await getFact(context.query, id) : fact;
-  if (now?.just_decided && (now.status === 'rejected') === (form.get('action') === 'reject'))
-    return onward(form, id);
+  if (now && isDone(form, now)) return onward(form, id);
   if (now?.status === 'proposed' && !now.expired) return showQueue(context, { id, problem: 'changed' });
-  const explanation = 'Ela já foi decidida ou venceu. Confira em “Decididas hoje”, no menu.';
+  const explanation =
+    'Ela já foi decidida, talvez em outra aba, ou venceu. O que você pediu agora não foi gravado. Confira em “Decididas há pouco”, no menu.';
   return page(messagePage('Esta proposta não espera mais a sua decisão', explanation, context.session), 409);
 }
 

@@ -33,8 +33,8 @@ export interface Fact {
   days_left: number | null;
   /** A proposal that nobody decided in time. The database refuses to approve it. */
   expired: boolean;
-  /** Tells the second tap on a button from a decision made at another moment. */
-  just_decided: boolean;
+  /** What was proposed, if it was decided in the last minute. Tells the second tap on a button from another decision. */
+  just_decided: Pick<Fact, 'key' | 'kind' | 'title' | 'body'> | null;
   /** False until the embedding exists. Meanwhile the search finds the fact by its words only. */
   has_embedding: boolean;
   /** Null when no fact in use has its key. */
@@ -90,8 +90,9 @@ const FACT = `
   to_char(valid_to, 'DD/MM/YYYY') AS valid_to, ${day('expires_at')} AS expires_on,
   brain.local_date(expires_at) - brain.local_date() AS days_left,
   status = 'proposed' AND expires_at <= now() AS expired,
-  EXISTS (SELECT FROM brain.decision
-          WHERE fact_id = fact.id AND decided_at > now() - interval '1 minute') AS just_decided,
+  (SELECT json_build_object('key', decision.key, 'kind', decision.kind, 'title', decision.title, 'body', decision.body)
+   FROM brain.decision
+   WHERE fact_id = fact.id AND decided_at > now() - interval '1 minute') AS just_decided,
   EXISTS (SELECT FROM brain.passage WHERE fact_id = fact.id AND embedding IS NOT NULL) AS has_embedding,
   ${related('fact.key', 'fact.id')} AS related`;
 const FROM_FACT = 'FROM brain.fact LEFT JOIN brain.source ON source.id = source_id';
