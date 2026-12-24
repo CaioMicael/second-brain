@@ -7,7 +7,6 @@ const MEANINGS = [
   ['forno', 'queima', 'fornada'],
   ['amendoim', 'alérgica', 'comida', 'alimentar'],
   ['natação', 'piscina', 'esporte'],
-  ['zepelim', 'dirigível'],
 ];
 
 export function fakeEmbedding(text: string): number[] {

@@ -289,10 +289,16 @@ async function scenario(origin: string, mode: 'legacy' | { pin: string }, backen
   assert((await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
 
   await approveProposal(origin.replace('localhost', '127.0.0.1'), id, 'zepelim');
-  // No word in common, so the page also gave it an embedding. In the second round this one replaced the first.
-  const approved = await search(['dirigível']);
-  assert.equal(approved.results.filter(({ key }) => key === 'zepelim').length, 1);
-  assert(approved.results.some((result) => result.id === id));
+  const approved = await search(['zepelim']);
+  // Only one: in the second round it replaced the first.
+  assert.deepEqual(
+    approved.results.filter(({ key }) => key === 'zepelim').map((result) => result.id),
+    [id],
+  );
+  assert.deepEqual(
+    await backend.asOwner(`SELECT embedding_model FROM brain.passage WHERE fact_id = '${id}'`),
+    [{ embedding_model: '@cf/baai/bge-m3' }],
+  );
   assert(!(await client.callTool({ name: 'read_memory', arguments: { id } })).isError);
   console.log(`ok  protocol ${client.getNegotiatedProtocolVersion()}`);
   await client.close();
