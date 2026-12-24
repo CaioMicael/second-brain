@@ -1,14 +1,27 @@
 # Como publicar
 
+São dois Workers, publicados separadamente:
+
+| | Servidor MCP | Página de aprovação |
+|---|---|---|
+| Para quem | O Claude | Você, no navegador |
+| Endereço | `https://second-brain.SEU-SUBDOMINIO.workers.dev` | `https://second-brain-review.SEU-SUBDOMINIO.workers.dev` |
+| Configuração | `wrangler.jsonc` | `wrangler.review.jsonc` |
+| Papel no banco | `brain_mcp`: lê o que foi aprovado e propõe | `brain_review`: decide |
+
+**Nunca troque os segredos entre os dois.** O servidor MCP não pode ter a senha do `brain_review`.
+
 - **Já tem a fase 0 no ar?** Siga só [Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
-- **É a primeira vez?** Siga do passo 1 ao 7. No passo 5, prepare também o banco.
+- **É a primeira vez?** Siga do passo 1 ao 7 de [Primeira publicação do servidor](#primeira-publicação-do-servidor) e
+  depois [Publicar a página de aprovação](#publicar-a-página-de-aprovação).
 
 Tudo cabe nos planos gratuitos da Cloudflare, do GitHub e do Neon, sem cadastrar cartão.
 Itens com ⚠️ não puderam ser confirmados na documentação oficial ou não foram testados (consulta em 24/12/2026).
 
 ## Atualizar da fase 0 para a fase 1
 
-A ordem importa: primeiro o banco, depois o segredo, por último o código. Assim o conector não fica fora do ar.
+A ordem importa: primeiro o banco, depois o segredo, depois o servidor, por último a página de aprovação. Assim o
+conector não fica fora do ar.
 
 No PowerShell, escreva `npm.cmd`, `npx.cmd` e `neon.cmd` no lugar de `npm`, `npx` e `neon`.
 
@@ -32,6 +45,7 @@ produção com `--production` no fim.
 ```sh
 npm run db:migrate -- --production
 npm run db:password -- brain_mcp --production
+npm run db:password -- brain_review --production
 npm run db:seed -- --production
 npm run db:embed -- --production
 ```
@@ -41,13 +55,13 @@ Cada um começa mostrando `Neon branch: production`.
 O que cada um faz:
 
 1. `db:migrate` cria as tabelas, as regras e os papéis. Rodar de novo não estraga nada.
-2. `db:password` cria a senha do papel que o servidor usa. Ela não aparece na tela: fica no arquivo
-   `.env.brain_mcp.production`, que o git ignora.
+2. `db:password` cria a senha de um papel: um para o servidor, outro para a página de aprovação. Elas não aparecem na
+   tela: ficam nos arquivos `.env.brain_mcp.production` e `.env.brain_review.production`, que o git ignora.
 3. `db:seed` carrega os dados fictícios da Helena, para você testar. Ele se recusa a rodar se o banco já tiver outros
    dados.
 4. `db:embed` transforma os textos em vetores na Workers AI. Deve terminar com `86 passages embedded`.
 
-### 3. Gravar o segredo
+### 3. Gravar o segredo do servidor
 
 ```sh
 npx wrangler secret bulk .env.brain_mcp.production
@@ -62,7 +76,7 @@ rm .env.brain_mcp.production
 O segredo tem de ser o do papel `brain_mcp`. Se você colar o endereço do dono do banco (`neondb_owner`), o servidor
 recusa e responde que o banco não está configurado.
 
-### 4. Publicar
+### 4. Publicar o servidor
 
 ```sh
 npm run deploy
@@ -71,7 +85,11 @@ git checkout wrangler.jsonc
 
 O segundo comando descarta o ID do KV que o Wrangler possa ter escrito no arquivo.
 
-### 5. Voltar para o desenvolvimento
+### 5. Publicar a página de aprovação
+
+Siga [Publicar a página de aprovação](#publicar-a-página-de-aprovação) e volte aqui.
+
+### 6. Voltar para o desenvolvimento
 
 ```sh
 neon checkout dev
@@ -81,7 +99,7 @@ Faça isso logo. O `dev` é um banco separado, só com dados fictícios e com se
 do `production`:** ele nasceria com as suas memórias e com as mesmas senhas. Para uma experiência descartável, use
 `neon checkout NOME --create`, que copia o `dev` e se apaga sozinho depois de 7 dias.
 
-### 6. Conferir
+### 7. Conferir
 
 1. No Claude, abra o conector. Em **Tool permissions** devem aparecer três tools: `Search memory`, `Read a memory` e
    `Propose a memory`. ⚠️ Se só houver duas, desconecte e conecte de novo.
@@ -89,12 +107,17 @@ do `production`:** ele nasceria com as suas memórias e com as mesmas senhas. Pa
    deve falar dos nove anos como contadora. Essa pergunta só funciona com a busca por sentido.
 3. Peça: "Proponha uma memória: a Helena quer testar esmalte azul em abril." Depois peça: "Procure esmalte azul em
    abril." A proposta **não** pode aparecer.
-4. Rode `npx wrangler tail` e faça mais uma busca. Não pode aparecer `database_error` nem `embedding_failed`.
+4. Abra a página de aprovação no celular, entre com o GitHub e toque na proposta. Preencha o que faltar e toque em
+   **Aprovar**.
+5. Peça de novo ao Claude: "Procure esmalte azul em abril." Agora o fato **deve** aparecer.
+6. Peça: "Proponha uma memória com a chave forno_principal: o forno agora é de 120 litros." Na página, a proposta deve
+   aparecer comparada com o que vale hoje. Toque em **Rejeitar**.
+7. Rode `npx wrangler tail` e faça mais uma busca. Não pode aparecer `database_error` nem `embedding_failed`.
 
-A primeira busca depois de alguns minutos parado demora cerca de um segundo a mais, porque o Neon grátis desliga o
-banco quando ele não é usado.
+Depois de alguns minutos parado, a primeira busca e a primeira página demoram cerca de um segundo a mais, porque o Neon
+grátis desliga o banco quando ele não é usado.
 
-### 7. Limpar o que sobrou da fase 0
+### 8. Limpar o que sobrou da fase 0
 
 As propostas antigas ficaram no KV e somem sozinhas em 30 dias. Quando tiver certeza de que não vai voltar para a versão
 anterior, apague o armazenamento que tem `PROPOSALS` no nome:
@@ -109,9 +132,11 @@ npx wrangler kv namespace delete --namespace-id ID
 `npx wrangler rollback` volta para a versão anterior, desde que o KV das propostas ainda exista. O banco pode ficar como
 está, porque a versão antiga não o usa. ⚠️ Não testado neste projeto.
 
+A página de aprovação é independente: um problema nela não derruba o conector.
+
 ### Antes de colocar dado real
 
-Ainda não coloque: faltam a página de aprovação e o backup. Quando chegar a hora, tire os dados fictícios:
+Ainda não coloque: falta o backup. Quando chegar a hora, tire os dados fictícios:
 
 ```sh
 neon checkout production
@@ -119,12 +144,84 @@ npm run db:seed -- --remove --production
 neon checkout dev
 ```
 
-Ele apaga só o que o `db:seed` criou e mostra quantas linhas de outra origem ficaram. As propostas que você fez pelo
-celular durante o teste ficam: rejeite-as na página de aprovação.
+Ele apaga só o que o `db:seed` criou e mostra quantas linhas de outra origem ficaram. O que você propôs durante o teste
+fica: na página de aprovação, rejeite o que está pendente e tire de uso o que aprovou.
+
+## Publicar a página de aprovação
+
+Antes disso, o banco e o servidor precisam estar prontos, e o arquivo `.env.brain_review.production` precisa existir.
+
+### 1. Publicar sem os segredos
+
+```sh
+npm run deploy:review
+```
+
+Anote o endereço que aparece no fim, `https://second-brain-review.SEU-SUBDOMINIO.workers.dev`. Abra no navegador: deve
+aparecer **Falta configurar**. É seguro, porque sem os segredos ninguém entra.
+
+### 2. Criar outro OAuth App no GitHub
+
+Em **Settings > Developer settings > OAuth apps > New OAuth App**, preencha:
+
+| Campo | Valor |
+|---|---|
+| Application name | `second-brain-review` (esse nome é público) |
+| Homepage URL | `https://second-brain-review.SEU-SUBDOMINIO.workers.dev` |
+| Authorization callback URL | `https://second-brain-review.SEU-SUBDOMINIO.workers.dev/callback` |
+
+Deixe desligados a correspondência com curinga (*wildcard*) e o **Device Flow**. Clique em **Register application**,
+copie o **Client ID**, clique em **Generate a new client secret** e copie o segredo.
+
+Um App aceita até dez callbacks, então daria para usar o do servidor. Crie outro mesmo assim: o segredo do App também
+assina a sessão da página, e o servidor MCP não pode conhecê-lo.
+
+### 3. Gravar os segredos
+
+Um por vez. Cole o valor quando o comando pedir:
+
+```sh
+npm run secret:review -- GITHUB_CLIENT_ID
+npm run secret:review -- GITHUB_CLIENT_SECRET
+npm run secret:review -- ALLOWED_GITHUB_USER_ID
+npx wrangler secret bulk .env.brain_review.production -c wrangler.review.jsonc
+```
+
+- **Não esqueça o `-c wrangler.review.jsonc` no último.** Sem ele, a senha iria para o servidor MCP. O
+  `secret:review` já inclui essa parte.
+- O `ALLOWED_GITHUB_USER_ID` é o mesmo número do servidor (veja o
+  [passo 4](#4-descobrir-o-seu-id-numérico-do-github)).
+
+Confira se os quatro nomes aparecem aqui, e depois apague o arquivo:
+
+```sh
+npx wrangler secret list -c wrangler.review.jsonc
+rm .env.brain_review.production
+```
+
+Confira também se o servidor **não** tem `REVIEW_DATABASE_URL`:
+
+```sh
+npx wrangler secret list
+```
+
+Se tiver, apague com `npx wrangler secret delete REVIEW_DATABASE_URL`, crie outra senha para o `brain_review` e grave
+no lugar certo.
+
+### 4. Entrar
+
+1. Abra o endereço da página no celular e toque em **Entrar com o GitHub**.
+2. Na primeira vez, o GitHub pede para você autorizar o App. Ele só vê o seu perfil público.
+3. Deve aparecer a lista de propostas. Com os dados fictícios, já há uma, sobre aulas às sextas. Salve o endereço nos
+   favoritos ou na tela inicial.
+
+A sessão dura uma hora. Depois disso, um toque em **Entrar com o GitHub** costuma bastar.
+
+## Primeira publicação do servidor
 
 O servidor é publicado **antes** de ter os segredos. Isso é seguro: sem eles, ninguém consegue entrar.
 
-## 1. Preparar
+### 1. Preparar
 
 Você precisa do Node 24 ou mais novo.
 
@@ -142,7 +239,7 @@ preciso mudar a política de execução.
 
    O navegador abre para você autorizar o Wrangler.
 
-## 2. Publicar pela primeira vez
+### 2. Publicar pela primeira vez
 
 ```sh
 npm run deploy
@@ -163,7 +260,7 @@ npm run deploy
 Confira se está no ar. Abra `https://second-brain.SEU-SUBDOMINIO.workers.dev/health`; deve aparecer
 `{"status":"ok"}`.
 
-## 3. Criar o OAuth App no GitHub
+### 3. Criar o OAuth App no GitHub
 
 1. No GitHub, clique na sua foto e vá em **Settings > Developer settings > OAuth apps > New OAuth App** (se for o
    primeiro, o botão se chama **Register a new application**).
@@ -182,7 +279,7 @@ Confira se está no ar. Abra `https://second-brain.SEU-SUBDOMINIO.workers.dev/he
 4. Copie o **Client ID** e clique em **Generate a new client secret**. Copie o segredo na hora, porque ele não deve
    aparecer de novo.
 
-## 4. Descobrir o seu ID numérico do GitHub
+### 4. Descobrir o seu ID numérico do GitHub
 
 Abra `https://api.github.com/users/SEU-LOGIN` e copie o número do campo `id`. Com o GitHub CLI:
 
@@ -192,7 +289,7 @@ gh api user --jq .id
 
 O servidor usa o número, e não o login, porque um login pode ser trocado e registrado por outra pessoa.
 
-## 5. Preparar o banco e gravar os segredos
+### 5. Preparar o banco e gravar os segredos
 
 Crie a conta em <https://neon.com> e um projeto com Postgres 18. Instale o CLI com `npm install -g neon` e ligue a pasta
 ao projeto com `neon link`. Crie o banco de desenvolvimento **antes** de preparar a produção:
@@ -202,8 +299,9 @@ neon branches create --name dev --schema-only --no-secrets
 neon roles reset-password neondb_owner --branch dev
 ```
 
-O segundo comando mostra a senha nova. Não precisa anotar; limpe a tela. Depois faça os passos 2, 3 e 5 de
-[Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1).
+O segundo comando mostra a senha nova. Não precisa anotar; limpe a tela. Depois faça os passos 2 e 3 de
+[Atualizar da fase 0 para a fase 1](#atualizar-da-fase-0-para-a-fase-1). O passo 6 de lá fica para o fim, depois da
+página de aprovação.
 
 Rode um por vez e cole o valor quando o comando pedir:
 
@@ -218,7 +316,7 @@ Cada comando já publica a mudança. Não é preciso rodar o deploy de novo.
 Para conferir, abra `https://second-brain.SEU-SUBDOMINIO.workers.dev/authorize`. O certo é aparecer
 "client_id is required". Se aparecer "This server is not configured yet", falta um segredo ou o ID não é um número.
 
-## 6. Cadastrar no Claude
+### 6. Cadastrar no Claude
 
 Faça pelo navegador, em <https://claude.ai>. O cadastro pelo celular está em beta, e a documentação indica a web e o
 Desktop para conectores personalizados.
@@ -235,7 +333,7 @@ Desktop para conectores personalizados.
 
 No plano Free do Claude cabe um conector personalizado.
 
-## 7. Testar no celular
+### 7. Testar no celular
 
 1. Abra o app do Claude com a mesma conta. Se o conector não aparecer, saia e entre de novo.
 2. Em uma conversa nova, toque em **+**, abra **Connectors** e ligue o conector.
@@ -249,17 +347,17 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
 
 ## Ver os logs
 
+Para a página de aprovação, acrescente `-c wrangler.review.jsonc` aos comandos e escolha **second-brain-review** no
+painel.
+
 - **Ao vivo:** `npx wrangler tail`. No terminal, ele mostra também a URL das requisições, que no login contém códigos
   temporários. Não cole essa saída em lugar público.
 - **Guardados por 7 dias:** no painel, **Workers & Pages > second-brain > Observability**. Só aparecem os eventos do
   próprio servidor, sem consultas nem textos.
 - **CPU:** **Workers & Pages > second-brain > Metrics**, no gráfico de **CPU time**. Estouro do limite aparece como
   `Exceeded CPU limit` em **Errors by outcome**.
-- **Propostas pendentes:** no painel do Neon, abra o **SQL Editor**, escolha o branch `production` e rode:
-
-  ```sql
-  SELECT title, body, created_at FROM brain.fact WHERE status = 'proposed' ORDER BY created_at DESC;
-  ```
+- **Limpeza diária:** às 6h, a página apaga as propostas que venceram, inclusive as rejeitadas. O evento é
+  `review_cleared`.
 
 ## Se o Claude não conectar
 
@@ -284,6 +382,21 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
 8. **Aparece `mcp_denied` com `reason: origin`:** o app usou um endereço de origem que o servidor não conhece. O valor
    está no log, e a lista fica em `src/mcp.ts`.
 
+## Se a página de aprovação não abrir
+
+1. **"Falta configurar":** falta um segredo, o ID não é um número ou o endereço do banco não é do papel `brain_review`.
+2. **O GitHub reclama do `redirect_uri`:** a callback do OAuth App não é exatamente o endereço da página com
+   `/callback` no fim.
+3. **"Não foi possível entrar":** rode `npx wrangler tail -c wrangler.review.jsonc` e tente de novo. O campo `reason`
+   diz o motivo:
+   - `no_login`: passaram mais de dez minutos ou o login começou em outro navegador. Tente de novo.
+   - `github_error`: o Client ID ou o segredo está errado, ou o GitHub não respondeu.
+   - `account_not_allowed`: é outra conta do GitHub, ou o ID está errado.
+4. **"Pedido recusado":** a página foi aberta antes de um novo login. Volte ao início e repita.
+5. **"O banco não respondeu":** o `database_error` do log diz o motivo, como na lista acima.
+6. **"Só é achado pelas mesmas palavras":** a Workers AI falhou na hora de aprovar. O fato vale. Toque em **Preparar
+   agora**, ou espere até as 21h se a cota do dia acabou.
+
 ## Cortar o acesso ou apagar tudo
 
 - **Cortar o acesso:** `npx wrangler secret delete ALLOWED_GITHUB_USER_ID`.
@@ -296,12 +409,16 @@ Anote os resultados por alguns dias em [phase-0.md](phase-0.md).
     npx wrangler kv key list --binding OAUTH_KV --remote
     npx wrangler kv key delete "NOME-DA-CHAVE" --binding OAUTH_KV --remote
     ```
+- **Cortar o acesso à página de aprovação:** `npx wrangler secret delete ALLOWED_GITHUB_USER_ID -c wrangler.review.jsonc`.
+  Vale na hora, também para quem já entrou. Para encerrar só as sessões abertas, gere outro segredo no OAuth App da
+  página e grave com `npm run secret:review -- GITHUB_CLIENT_SECRET`.
 - **Cortar só o acesso ao banco:** com o branch `production` selecionado, rode
-  `npm run db:password -- brain_mcp --production` e não grave a senha nova no servidor. A antiga para de valer.
+  `npm run db:password -- brain_mcp --production` (ou `brain_review`, para a página) e não grave a senha nova no Worker.
+  A antiga para de valer.
 - **Apagar tudo:**
   1. No Claude, abra o conector e escolha **Remove** no menu de três pontos.
-  2. Rode `npx wrangler delete`.
+  2. Rode `npx wrangler delete` e `npx wrangler delete -c wrangler.review.jsonc`.
   3. Rode `npx wrangler kv namespace list` e apague o armazenamento do projeto (e o antigo `PROPOSALS`, se existir):
      `npx wrangler kv namespace delete --namespace-id ID`.
-  4. No GitHub, abra o OAuth App e vá em **Advanced > Delete application**.
+  4. No GitHub, abra cada um dos dois OAuth Apps e vá em **Advanced > Delete application**.
   5. No painel do Neon, abra o projeto e vá em **Settings > Delete**. Isso apaga as memórias de vez.
